@@ -1,0 +1,98 @@
+{
+  "gpu_settings": {
+    "enabled": true,
+    "auto_detect": true,
+    "prefer_gpu": true,
+    "fallback_to_cpu": true,
+    
+    "amp": {
+      "enabled": true,
+      "dtype": "float16",
+      "grad_scale": true
+    },
+    
+    "quantization": {
+      "enabled": false,
+      "bits": 8
+    },
+    
+    "memory": {
+      "fraction": 0.8,
+      "reserved_mb": 200,
+      "oom_threshold": 0.95
+    },
+    
+    "batching": {
+      "initial_batch_size": 64,
+      "min_batch_size": 1,
+      "max_batch_size": 128,
+      "dynamic_batching": true,
+      "oom_cooldown_seconds": 30
+    },
+    
+    "performance": {
+      "pin_memory": true,
+      "non_blocking": true,
+      "channels_last": false
+    }
+  },
+  
+  "cpu_settings": {
+    "enabled": true,
+    "parallel": true,
+    "workers": 4,
+    "batch_size": 8,
+    "memory_fraction": 0.6
+  },
+  
+  "monitoring": {
+    "enabled": true,
+    "interval_ms": 1000,
+    "history_size": 100,
+    "log_usage": false,
+    "log_oom_events": true
+  },
+  
+  "optimizations": {
+    "torch_compile": false,
+    "xformers": false,
+    "flash_attention": false,
+    "gradient_checkpointing": false
+  },
+  
+  "hardware_compatibility": {
+    "min_compute_capability": 7.0,
+    "supported_platforms": ["linux", "windows"],
+    "recommended_drivers": {
+      "linux": ">= 515.0",
+      "windows": ">= 522.0"
+    }
+  },
+  
+  "fallback_chain": [
+    {
+      "tier": "high",
+      "model": "BAAI/bge-m3",
+      "min_vram_gb": 4,
+      "batch_size": 64
+    },
+    {
+      "tier": "medium",
+      "model": "BAAI/bge-small-en-v1.5",
+      "min_vram_gb": 2,
+      "batch_size": 32
+    },
+    {
+      "tier": "low",
+      "model": "sentence-transformers/all-MiniLM-L6-v2",
+      "min_vram_gb": 1,
+      "batch_size": 16
+    },
+    {
+      "tier": "cpu",
+      "model": "sentence-transformers/all-MiniLM-L6-v2",
+      "min_vram_gb": 0,
+      "batch_size": 4
+    }
+  ]
+}

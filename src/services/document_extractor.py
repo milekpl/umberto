@@ -1,0 +1,658 @@
+"""
+Document Extractor - Pure Python Document Parsing
+
+Extracts text from various document formats using pure Python libraries.
+No external services required (Tika-free).
+
+Supported formats:
+- PDF: pypdf
+- DOCX: python-docx
+- EPUB: ebooklib
+- ODT: odfpy
+- DJVU: djvu (via ddjvu)
+- TXT: built-in
+- MD: built-in
+"""
+
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import Optional, Dict, Any, Tuple
+from dataclasses import dataclass
+from abc import ABC, abstractmethod
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ExtractedDocument:
+    """Result of document extraction."""
+
+    file_path: str
+    title: str
+    text: str
+    metadata: Dict[str, Any]
+    success: bool
+    error: Optional[str] = None
+
+
+class BaseExtractor(ABC):
+    """Base class for document extractors."""
+
+    @abstractmethod
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from file."""
+        pass
+
+    @property
+    @abstractmethod
+    def supported_extensions(self) -> list:
+        """List of supported file extensions."""
+        pass
+
+
+class PlainTextExtractor(BaseExtractor):
+    """Extract plain text files."""
+
+    @property
+    def supported_extensions(self):
+        return [".txt", ".md", ".rst", ".json", ".yaml", ".yml", ".xml", ".csv"]
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from plain text file."""
+        try:
+            title = Path(file_path).stem
+
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                text = f.read()
+
+            return ExtractedDocument(
+                file_path=file_path,
+                title=title,
+                text=text,
+                metadata={
+                    "format": "plaintext",
+                    "char_count": len(text),
+                    "line_count": text.count("\n") + 1,
+                },
+                success=True,
+            )
+        except Exception as e:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "plaintext"},
+                success=False,
+                error=str(e),
+            )
+
+
+class PDFExtractor(BaseExtractor):
+    """Extract text from PDF files using pypdf."""
+
+    @property
+    def supported_extensions(self):
+        return [".pdf"]
+
+    def __init__(self):
+        self._pdf_available = True
+        try:
+            from pypdf import PdfReader
+        except ImportError:
+            self._pdf_available = False
+            logger.warning("pypdf not installed. PDF extraction disabled.")
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from PDF file."""
+        if not self._pdf_available:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "pdf"},
+                success=False,
+                error="pypdf not installed. Run: pip install pypdf",
+            )
+
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(file_path)
+
+            # Extract metadata
+            metadata = {
+                "format": "pdf",
+                "page_count": len(reader.pages),
+            }
+
+            if reader.metadata:
+                if "/Title" in reader.metadata:
+                    metadata["title"] = reader.metadata["/Title"]
+                if "/Author" in reader.metadata:
+                    metadata["author"] = reader.metadata["/Author"]
+                if "/Producer" in reader.metadata:
+                    metadata["producer"] = reader.metadata["/Producer"]
+
+            # Extract text from all pages
+            text_parts = []
+            for i, page in enumerate(reader.pages):
+                try:
+                    page_text = page.extract_text()
+                    if page_text:
+                        text_parts.append(page_text)
+                except Exception as e:
+                    logger.warning(f"Failed to extract page {i}: {e}")
+
+            text = "\n\n".join(text_parts)
+
+            return ExtractedDocument(
+                file_path=file_path,
+                title=metadata.get("title", Path(file_path).stem),
+                text=text,
+                metadata=metadata,
+                success=True,
+            )
+        except Exception as e:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "pdf"},
+                success=False,
+                error=str(e),
+            )
+
+
+class DOCXExtractor(BaseExtractor):
+    """Extract text from DOCX files."""
+
+    @property
+    def supported_extensions(self):
+        return [".docx", ".docm"]
+
+    def __init__(self):
+        self._docx_available = True
+        try:
+            from docx import Document
+        except ImportError:
+            self._docx_available = False
+            logger.warning("python-docx not installed. DOCX extraction disabled.")
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from DOCX file."""
+        if not self._docx_available:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "docx"},
+                success=False,
+                error="python-docx not installed. Run: pip install python-docx",
+            )
+
+        try:
+            from docx import Document
+
+            doc = Document(file_path)
+
+            # Extract metadata
+            metadata = {"format": "docx", "paragraph_count": len(doc.paragraphs)}
+
+            # Try to get title from first paragraph
+            title = Path(file_path).stem
+            if doc.paragraphs and doc.paragraphs[0].text.strip():
+                title = doc.paragraphs[0].text.strip()[:100]
+
+            # Extract text
+            text_parts = []
+            for para in doc.paragraphs:
+                if para.text.strip():
+                    text_parts.append(para.text)
+
+            # Also extract from tables
+            for table in doc.tables:
+                for row in table.rows:
+                    for cell in row.cells:
+                        if cell.text.strip():
+                            text_parts.append(cell.text)
+
+            text = "\n\n".join(text_parts)
+
+            return ExtractedDocument(
+                file_path=file_path,
+                title=title,
+                text=text,
+                metadata=metadata,
+                success=True,
+            )
+        except Exception as e:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "docx"},
+                success=False,
+                error=str(e),
+            )
+
+
+class EPUBExtractor(BaseExtractor):
+    """Extract text from EPUB files."""
+
+    @property
+    def supported_extensions(self):
+        return [".epub"]
+
+    def __init__(self):
+        self._epub_available = True
+        try:
+            from ebooklib import epub
+        except ImportError:
+            self._epub_available = False
+            logger.warning("ebooklib not installed. EPUB extraction disabled.")
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from EPUB file."""
+        if not self._epub_available:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "epub"},
+                success=False,
+                error="ebooklib not installed. Run: pip install ebooklib",
+            )
+
+        try:
+            from ebooklib import epub
+            from bs4 import BeautifulSoup
+
+            book = epub.read_epub(file_path)
+
+            # Extract metadata
+            metadata = {"format": "epub", "items": len(list(book.get_items()))}
+
+            # Try to get title from metadata
+            title = None
+            if book.get_metadata("DC", "title"):
+                title = book.get_metadata("DC", "title")[0][0]
+
+            if not title and book.get_metadata("OPF", "title"):
+                title = book.get_metadata("OPF", "title")[0][0]
+
+            if not title:
+                title = Path(file_path).stem
+
+            metadata["title"] = title
+
+            # Extract text from all document items
+            text_parts = []
+            for item in book.get_items():
+                if item.get_type() == ebooklib.ITEM_DOCUMENT:
+                    try:
+                        content = item.get_content()
+                        soup = BeautifulSoup(content, "html.parser")
+                        text = soup.get_text(separator="\n\n")
+                        if text.strip():
+                            text_parts.append(text)
+                    except Exception:
+                        pass
+
+            text = "\n\n".join(text_parts)
+
+            return ExtractedDocument(
+                file_path=file_path,
+                title=title,
+                text=text,
+                metadata=metadata,
+                success=True,
+            )
+        except Exception as e:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "epub"},
+                success=False,
+                error=str(e),
+            )
+
+
+class ODTExtractor(BaseExtractor):
+    """Extract text from ODT (OpenDocument Text) files."""
+
+    @property
+    def supported_extensions(self):
+        return [".odt", ".ods", ".odp"]
+
+    def __init__(self):
+        self._odfpy_available = True
+        try:
+            from odf import text, teletype
+        except ImportError:
+            self._odfpy_available = False
+            logger.warning("odfpy not installed. ODT extraction disabled.")
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from ODT file."""
+        if not self._odfpy_available:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "odt"},
+                success=False,
+                error="odfpy not installed. Run: pip install odfpy",
+            )
+
+        try:
+            from odf import text, teletype
+            from odf.opendocument import load
+
+            doc = load(file_path)
+
+            # Extract all paragraphs
+            paragraphs = doc.getElementsByType(text.P)
+
+            text_parts = []
+            for para in paragraphs:
+                para_text = teletype.extractText(para)
+                if para_text.strip():
+                    text_parts.append(para_text)
+
+            text = "\n\n".join(text_parts)
+
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text=text,
+                metadata={"format": "odt"},
+                success=True,
+            )
+        except Exception as e:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "odt"},
+                success=False,
+                error=str(e),
+            )
+
+
+class DjvuExtractor(BaseExtractor):
+    """Extract text from DJVU files using ddjvu."""
+
+    @property
+    def supported_extensions(self):
+        return [".djvu", ".djv"]
+
+    def __init__(self):
+        self._ddjvu_available = self._check_ddjvu()
+
+    def _check_ddjvu(self) -> bool:
+        """Check if ddjvu is available."""
+        return shutil.which("ddjvu") is not None
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from DJVU file."""
+        import shutil
+
+        if not self._ddjvu_available:
+            # Try alternative: use djvu library
+            return self._extract_with_djvu_lib(file_path)
+
+        try:
+            import subprocess
+
+            # Use ddjvu to convert DJVU to text
+            result = subprocess.run(
+                ["ddjvu", "-format=txt", "-page=all", file_path, "-"],
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+
+            if result.returncode == 0:
+                return ExtractedDocument(
+                    file_path=file_path,
+                    title=Path(file_path).stem,
+                    text=result.stdout,
+                    metadata={"format": "djvu"},
+                    success=True,
+                )
+            else:
+                return ExtractedDocument(
+                    file_path=file_path,
+                    title=Path(file_path).stem,
+                    text="",
+                    metadata={"format": "djvu"},
+                    success=False,
+                    error=f"ddjvu failed: {result.stderr}",
+                )
+        except Exception as e:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "djvu"},
+                success=False,
+                error=str(e),
+            )
+
+    def _extract_with_djvu_lib(self, file_path: str) -> ExtractedDocument:
+        """Try extracting with Python djvu library."""
+        try:
+            import djvu
+
+            # This is a placeholder - actual djvu library usage
+            # would require more complex setup
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "djvu"},
+                success=False,
+                error="djvu library not configured. Install ddjvu: apt-get install djvulibre-bin",
+            )
+        except ImportError:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "djvu"},
+                success=False,
+                error="No DJVU extractor available. Install: apt-get install djvulibre-bin",
+            )
+
+
+class HTMLExtractor(BaseExtractor):
+    """Extract text from HTML files."""
+
+    @property
+    def supported_extensions(self):
+        return [".html", ".htm", ".xhtml"]
+
+    def __init__(self):
+        self._beautifulsoup_available = True
+        try:
+            from bs4 import BeautifulSoup
+        except ImportError:
+            self._beautifulsoup_available = False
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from HTML file."""
+        if not self._beautifulsoup_available:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "html"},
+                success=False,
+                error="beautifulsoup4 not installed. Run: pip install beautifulsoup4",
+            )
+
+        try:
+            from bs4 import BeautifulSoup
+
+            with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                html = f.read()
+
+            soup = BeautifulSoup(html, "html.parser")
+
+            # Remove script and style elements
+            for tag in soup(["script", "style", "nav", "footer", "header"]):
+                tag.decompose()
+
+            # Get text
+            text = soup.get_text(separator="\n\n")
+
+            # Clean up whitespace
+            lines = (line.strip() for line in text.splitlines())
+            text = "\n".join(line for line in lines if line)
+
+            # Get title
+            title = soup.find("title")
+            title = title.get_text().strip() if title else Path(file_path).stem
+            title = title[:100]
+
+            return ExtractedDocument(
+                file_path=file_path,
+                title=title,
+                text=text,
+                metadata={"format": "html"},
+                success=True,
+            )
+        except Exception as e:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "html"},
+                success=False,
+                error=str(e),
+            )
+
+
+class DocumentExtractor:
+    """
+    Unified document extractor supporting all formats.
+
+    Usage:
+        extractor = DocumentExtractor()
+        result = extractor.extract("/path/to/document.pdf")
+        if result.success:
+            print(result.text)
+    """
+
+    # All supported formats
+    SUPPORTED_FORMATS = {
+        ".pdf": PDFExtractor(),
+        ".docx": DOCXExtractor(),
+        ".docm": DOCXExtractor(),
+        ".epub": EPUBExtractor(),
+        ".odt": ODTExtractor(),
+        ".ods": ODTExtractor(),
+        ".odp": ODTExtractor(),
+        ".djvu": DjvuExtractor(),
+        ".djv": DjvuExtractor(),
+        ".txt": PlainTextExtractor(),
+        ".md": PlainTextExtractor(),
+        ".rst": PlainTextExtractor(),
+        ".html": HTMLExtractor(),
+        ".htm": HTMLExtractor(),
+        ".xhtml": HTMLExtractor(),
+    }
+
+    def __init__(self):
+        self._extractors = {}
+
+        # Initialize all extractors
+        for ext, extractor in self.SUPPORTED_FORMATS.items():
+            try:
+                test_result = extractor.extract("/dev/null")
+                # If no "not installed" error, it's available
+                if "not installed" not in (test_result.error or ""):
+                    self._extractors[ext] = extractor
+            except Exception:
+                pass
+
+    def get_available_formats(self) -> list:
+        """Get list of available (installed) formats."""
+        return list(self._extractors.keys())
+
+    def get_available_extractors(self) -> Dict[str, BaseExtractor]:
+        """Get all extractors with their availability status."""
+        result = {}
+        for ext, extractor in self.SUPPORTED_FORMATS.items():
+            try:
+                test_result = extractor.extract("/dev/null")
+                result[ext] = {
+                    "available": test_result.success
+                    or "not installed" not in (test_result.error or ""),
+                    "extractor": extractor,
+                }
+            except Exception:
+                result[ext] = {"available": False, "extractor": extractor}
+        return result
+
+    def extract(self, file_path: str) -> ExtractedDocument:
+        """Extract text from any supported document format."""
+        ext = Path(file_path).suffix.lower()
+
+        if ext not in self.SUPPORTED_FORMATS:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={},
+                success=False,
+                error=f"Unsupported format: {ext}",
+            )
+
+        extractor = self.SUPPORTED_FORMATS[ext]
+
+        if ext not in self._extractors:
+            # Try to extract anyway to get the "not installed" error
+            return extractor.extract(file_path)
+
+        return extractor.extract(file_path)
+
+    def extract_batch(
+        self, file_paths: list, progress_callback=None
+    ) -> Dict[str, ExtractedDocument]:
+        """
+        Extract text from multiple files.
+
+        Args:
+            file_paths: List of file paths
+            progress_callback: Optional callback(current, total)
+
+        Returns:
+            Dict mapping file_path -> ExtractedDocument
+        """
+        results = {}
+        total = len(file_paths)
+
+        for i, file_path in enumerate(file_paths):
+            results[file_path] = self.extract(file_path)
+
+            if progress_callback:
+                progress_callback(i + 1, total)
+
+        return results
+
+
+# Global instance
+_document_extractor: Optional[DocumentExtractor] = None
+
+
+def get_document_extractor() -> DocumentExtractor:
+    """Get global document extractor instance."""
+    global _document_extractor
+    if _document_extractor is None:
+        _document_extractor = DocumentExtractor()
+    return _document_extractor
