@@ -1,5 +1,7 @@
 # Umberto - GPU-Accelerated Semantic Document Search
 
+![Icon](ic_launcher.png) 
+
 A local desktop application for semantic search over multilingual documents using GPU-accelerated vector embeddings and cosine similarity.
 
 ## Features
@@ -14,6 +16,9 @@ A local desktop application for semantic search over multilingual documents usin
 - **Smart Chunking**: Configurable document chunking with overlap
 - **Memory-Aware**: OOM handling with graceful degradation
 - **Real-time Monitoring**: GPU memory and processing status
+- **CLI Interface**: Command-line indexing for automation
+- **Durable Indexing**: Checkpoint-based indexing with resume support
+- **Smart Sync**: Only index new files with `--new-only` flag
 
 ## Requirements
 
@@ -46,7 +51,22 @@ pip install -r requirements.txt
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
 ```
 
-### 3. Run the Application
+### 3. Start Qdrant (Required)
+
+Qdrant runs in Docker and stores the vector database.
+
+```bash
+# Start Qdrant container
+docker run -d --name qdrant -p 6333:6333 -p 6334:6334 -v qdrant_storage:/qdrant/storage qdrant/qdrant
+```
+
+Or use the provided script:
+```bash
+# Windows
+start_qdrant_docker.bat
+```
+
+### 4. Run the Application
 
 **Current Status:** The core semantic search engine is complete. GUI is planned for future development.
 
@@ -82,18 +102,62 @@ for r in results:
 python -m pytest tests/ -v
 ```
 
+## Web UI (Streamlit)
+
+```bash
+# Install Streamlit
+pip install streamlit
+
+# Run the web interface
+streamlit run src/gui/streamlit_app.py
+```
+
+Features:
+- Collection management (create, switch, delete)
+- Semantic, keyword, and hybrid search
+- Document preview and export
+- Stats display in sidebar
+
+## CLI Usage
+
+The command-line interface provides efficient indexing without the GUI.
+
+```bash
+# Index all documents from a directory
+python -m src.cli.commands index --input-dir "C:\Users\ADMIN\Zotero\storage"
+
+# Index only NEW files (smart sync - skips already indexed files)
+python -m src.cli.commands index --input-dir "C:\Users\ADMIN\Zotero\storage" --new-only
+
+# Resume from checkpoint if interrupted
+python -m src.cli.commands index --input-dir "C:\Users\ADMIN\Zotero\storage" --new-only --resume
+
+# Rebuild keyword search index from existing Qdrant data (no re-embedding)
+python -m src.cli.commands rebuild-keyword
+
+# Check index health
+python -m src.cli.commands health
+
+# Manage checkpoints
+python -m src.cli.commands checkpoint        # Show checkpoint info
+python -m src.cli.commands checkpoint --clear  # Clear all checkpoints
+```
+
+### CLI Options
+
+| Option | Description |
+|--------|-------------|
+| `--input-dir` | Directory containing documents to index |
+| `--new-only` | Only index files not already in the index |
+| `--resume` | Resume from existing checkpoint |
+| `--clear-checkpoints` | Clear checkpoints before starting |
+| `--docker` | Connect to Qdrant in Docker (default) |
+| `--local` | Use local file storage instead of Docker |
+| `--verbose` | Enable verbose logging |
+
 ## GUI Usage
 
-**Status:** PyQt6 is installed and ready. GUI implementation is planned for future development.
-
-### Planned Features
-- Document import via file/folder dialog
-- Real-time search with live results
-- GPU memory monitoring panel
-- Processing progress indicators
-
-### Current Workaround
-Use the Python API directly or create a simple PyQt6 wrapper:
+**Recommended:** Use the Streamlit Web UI - see "Web UI (Streamlit)" section above.
 
 ```python
 from src.core.gui_status import GPUStatusManager, ProgressTracker

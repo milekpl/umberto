@@ -1,0 +1,569 @@
+"""
+CLI commands for Umberto durable indexing.
+
+Provides command-line interface for batch indexing, health checks,
+and checkpoint management.
+"""
+
+import argparse
+import logging
+import os
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+# Ensure src is in path for imports
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from src.services.index_service import UnifiedIndexService, IndexConfig
+from src.models.checkpoint import CheckpointConfig
+
+
+def setup_logging(verbose: bool = False) -> None:
+    """Configure logging for CLI output."""
+    level = logging.DEBUG if verbose else logging.INFO
+    logging.basicConfig(
+        level=level,
+        format='[%(asctime)s] %(message)s',
+        datefmt='%H:%M:%S',
+        handlers=[
+            logging.StreamHandler(sys.stdout)
+        ]
+    )
+
+
+def get_supported_files(input_dir: str) -> list:
+    """Get list of supported files from input directory."""
+    supported_extensions = {'.pdf', '.docx', '.doc', '.epub', '.txt', '.md', '.html', '.htm'}
+    input_path = Path(input_dir)
+
+    if not input_path.exists():
+        raise ValueError(f"Input directory does not exist: {input_dir}")
+
+    files = []
+    for ext in supported_extensions:
+        files.extend(input_path.rglob(f"*{ext}"))
+
+    return [str(f) for f in files]
+
+
+def cmd_index(args) -> int:
+    """Execute the index command."""
+    print("Umberto Durable Indexer v1.0")
+    print("=" * 40)
+
+    # Setup logging
+    setup_logging(args.verbose)
+    logger = logging.getLogger(__name__)
+
+    try:
+        # Load configuration
+        print("[{}] Loading configuration...".format(datetime.now().strftime("%H:%M:%S")))
+
+        # Create index service with Docker mode if requested
+        collection_name = getattr(args, 'collection', 'umberto')
+        print("[{}] Using collection: {}".format(datetime.now().strftime("%H:%M:%S"), collection_name))
+        use_docker = getattr(args, 'docker', True)  # Default to Docker like rebuild-keyword
+        if use_docker:
+            config = IndexConfig()
+            config.collection_name = collection_name
+            config.qdrant_connection_mode = "docker"
+            config.skip_embedding = False  # Need embeddings for indexing
+            index_service = UnifiedIndexService(config)
+        else:
+            config = IndexConfig()
+            config.collection_name = collection_name
+            index_service = UnifiedIndexService(config)
+
+        # Get files to index
+        files = get_supported_files(args.input_dir)
+        total_files = len(files)
+
+        # Handle --new-only: filter out already-indexed files
+        if hasattr(args, 'new_only') and args.new_only:
+            print("[{}] Scanning existing index for already-indexed files...".format(
+                datetime.now().strftime("%H:%M:%S")
+            ))
+            indexed_docs = index_service.list_indexed_documents()
+            # Build set of indexed file paths (using file_path from Qdrant)
+            indexed_paths = set()
+            for file_path, title, chunk_count, mtime in indexed_docs:
+                if file_path:
+                    indexed_paths.add(file_path)
+
+            # Filter to only new files
+            original_count = len(files)
+            files = [f for f in files if f not in indexed_paths]
+            skipped = original_count - len(files)
+
+            print("[{}] Found {:,} files, {:,} already indexed, {:,} new".format(
+                datetime.now().strftime("%H:%M:%S"),
+                original_count,
+                skipped,
+                len(files)
+            ))
+
+            if len(files) == 0:
+                print("[{}] No new files to index".format(
+                    datetime.now().strftime("%H:%M:%S")
+                ))
+                index_service.close()
+                return 0
+
+        total_files = len(files)
+
+        if total_files == 0:
+            print("[{}] No supported files found in {}".format(
+                datetime.now().strftime("%H:%M:%S"),
+                args.input_dir
+            ))
+            return 1
+
+        print("[{}] Found {:,} files to index".format(
+            datetime.now().strftime("%H:%M:%S"),
+            total_files
+        ))
+
+        # Setup checkpoint config
+        checkpoint_config = CheckpointConfig(
+            commit_every_documents=args.commit_every,
+            commit_every_seconds=args.commit_every_seconds,
+            sync_whoosh=args.sync_whoosh,
+            verbose=args.verbose,
+            checkpoint_dir=os.path.join(index_service.config.qdrant_path, ".checkpoints"),
+            error_log_path="./data/.logs"
+        )
+
+        # Handle checkpoint options
+        if args.clear_checkpoints:
+            print("[{}] Clearing checkpoints...".format(datetime.now().strftime("%H:%M:%S")))
+            index_service.clear_checkpoints()
+
+        # Progress tracking
+        start_time = time.time()
+        last_print_time = [start_time]
+        last_count = [0]
+
+        def progress_callback(processed: int, total: int, current_file: str = None):
+            current_time = time.time()
+
+            # Print checkpoint messages
+            if processed % args.commit_every == 0 or processed == total:
+                print("[{}] [{}/{}] CHECKPOINT SAVED".format(
+                    datetime.now().strftime("%H:%M:%S"),
+                    processed,
+                    total
+                ))
+
+            # Print progress every second
+            if current_time - last_print_time[0] >= 1.0:
+                elapsed = current_time - start_time
+                rate = processed / elapsed if elapsed > 0 else 0
+                eta = (total - processed) / rate if rate > 0 else 0
+                print("[{}] [{}/{:,}] {:.1f}% | {:.1f} files/sec | ETA: {:.0f}s".format(
+                    datetime.now().strftime("%H:%M:%S"),
+                    processed,
+                    total,
+                    (processed / total) * 100,
+                    rate,
+                    eta
+                ), end='\r')
+                last_print_time[0] = current_time
+
+        # Start indexing
+        print("[{}] Starting indexing...".format(datetime.now().strftime("%H:%M:%S")))
+
+        # Check for existing checkpoint to resume
+        checkpoint = index_service.load_checkpoint()
+        if checkpoint and checkpoint.status == "in_progress" and not args.clear_checkpoints:
+            if args.resume or not args.clear_checkpoints:
+                print("[{}] Resuming from checkpoint: {} ({} files remaining)".format(
+                    datetime.now().strftime("%H:%M:%S"),
+                    checkpoint.run_id,
+                    len(checkpoint.files_to_index) - checkpoint.current_file_index
+                ))
+                files = checkpoint.files_to_index[checkpoint.current_file_index:]
+
+        # Run durable indexing
+        result = index_service.index_documents_durable(
+            file_paths=files,
+            checkpoint_config=checkpoint_config,
+            progress_callback=progress_callback
+        )
+
+        # Print final results
+        elapsed = time.time() - start_time
+
+        print("\n")
+        print("[{}] INDEXING COMPLETE".format(datetime.now().strftime("%H:%M:%S")))
+        print("  Total: {:,} files, Successful: {:,}, Failed: {:,}".format(
+            result.total_files,
+            result.successful_files,
+            result.failed_files
+        ))
+        print("  Duration: {:.1f} seconds".format(elapsed))
+
+        # Print error summary if there were failures
+        if result.failed_files > 0:
+            print("\n  Error Summary:")
+            error_types = {}
+            for error in result.errors:
+                error_type = error.get("error_type", "unknown")
+                error_types[error_type] = error_types.get(error_type, 0) + 1
+
+            for error_type, count in error_types.items():
+                print("    - {}: {}".format(error_type, count))
+
+        # Close the index service
+        index_service.close()
+
+        return 0 if result.success else 1
+
+    except Exception as e:
+        logger.exception("Indexing failed")
+        print("\n[ERROR] Indexing failed: {}".format(str(e)))
+        return 1
+
+
+def cmd_health(args) -> int:
+    """Execute the health command."""
+    print("Umberto Index Health Check")
+    print("=" * 40)
+
+    setup_logging(args.verbose if hasattr(args, 'verbose') else False)
+    logger = logging.getLogger(__name__)
+
+    try:
+        # Create index service
+        index_service = UnifiedIndexService()
+
+        # Get health status
+        health = index_service.get_index_health()
+
+        # Get stats
+        stats = index_service.get_stats()
+
+        print("\nIndex Status:")
+        print("-" * 40)
+        print("  Qdrant Points: {:,}".format(stats.qdrant_points))
+        print("  Unique Docs:   {:,}".format(stats.unique_documents))
+
+        # Sync status
+        qdrant_count = health.get("qdrant", {}).get("points_count", 0)
+        whoosh_count = health.get("whoosh", {}).get("document_count", 0)
+
+        print("\nSync Status:")
+        print("-" * 40)
+        print("  Qdrant:  {:,}".format(qdrant_count))
+        print("  Tantivy:  {:,}".format(whoosh_count))
+
+        if qdrant_count == whoosh_count:
+            print("  Status:  IN SYNC")
+        else:
+            diff = abs(qdrant_count - whoosh_count)
+            print("  Status:  OUT OF SYNC (diff: {:,})".format(diff))
+
+        # Checkpoint info
+        checkpoint_info = None
+        try:
+            checkpoint_manager = index_service._checkpoint_manager
+            checkpoint_info = checkpoint_manager.get_checkpoint_info()
+        except:
+            pass
+
+        print("\nCheckpoint Info:")
+        print("-" * 40)
+        if checkpoint_info:
+            print("  Run ID:          {}".format(checkpoint_info.get("run_id", "N/A")))
+            print("  Status:          {}".format(checkpoint_info.get("status", "N/A")))
+            progress = checkpoint_info.get("progress", {})
+            print("  Progress:        {}/{} files".format(
+                progress.get("current_file_index", 0),
+                progress.get("total_files", 0)
+            ))
+            print("  Last Updated:    {}".format(checkpoint_info.get("last_updated", "N/A")))
+        else:
+            print("  No active checkpoint")
+
+        # Close the index service
+        index_service.close()
+
+        return 0
+
+    except Exception as e:
+        logger.exception("Health check failed")
+        print("\n[ERROR] Health check failed: {}".format(str(e)))
+        return 1
+
+
+def cmd_checkpoint(args) -> int:
+    """Execute the checkpoint command."""
+    print("Umberto Checkpoint Manager")
+    print("=" * 40)
+
+    setup_logging(args.verbose if hasattr(args, 'verbose') else False)
+    logger = logging.getLogger(__name__)
+
+    try:
+        # Create index service
+        index_service = UnifiedIndexService()
+
+        # Get checkpoint manager
+        checkpoint_manager = index_service._checkpoint_manager
+
+        if args.clear:
+            # Clear checkpoints
+            print("Clearing checkpoints...")
+            success = index_service.clear_checkpoints()
+            if success:
+                print("Checkpoints cleared successfully.")
+                return 0
+            else:
+                print("Failed to clear checkpoints.")
+                return 1
+
+        # Show checkpoint info
+        checkpoint_info = checkpoint_manager.get_checkpoint_info()
+
+        if checkpoint_info is None:
+            print("\nNo active checkpoint found.")
+            return 0
+
+        print("\nActive Checkpoint:")
+        print("-" * 40)
+        print("  Run ID:          {}".format(checkpoint_info.get("run_id", "N/A")))
+        print("  Status:          {}".format(checkpoint_info.get("status", "N/A")))
+
+        progress = checkpoint_info.get("progress", {})
+        print("  Progress:")
+        print("    Current Index:  {}".format(progress.get("current_file_index", 0)))
+        print("    Total Files:    {}".format(progress.get("total_files", 0)))
+        print("    Indexed:        {:,}".format(progress.get("indexed_count", 0)))
+        print("    Failed:         {:,}".format(progress.get("failed_count", 0)))
+
+        print("\n  Started:         {}".format(checkpoint_info.get("started_at", "N/A")))
+        print("  Last Updated:    {}".format(checkpoint_info.get("last_updated", "N/A")))
+
+        # Close the index service
+        index_service.close()
+
+        return 0
+
+    except Exception as e:
+        logger.exception("Checkpoint command failed")
+        print("\n[ERROR] Checkpoint command failed: {}".format(str(e)))
+        return 1
+
+
+def cmd_rebuild_keyword(args) -> int:
+    """Rebuild keyword search index from Qdrant (no re-embedding)."""
+    from src.services.index_service import UnifiedIndexService, IndexConfig
+    from datetime import datetime
+
+    collection_name = getattr(args, 'collection', 'umberto')
+    use_docker = getattr(args, 'docker', False)
+
+    print("Umberto - Rebuild Keyword Index")
+    print("=" * 40)
+    print("Collection: {}".format(collection_name))
+    print("Connection: {}".format("Docker (remote)" if use_docker else "Local"))
+    print("This will rebuild the keyword search index from existing Qdrant data.")
+    print("No re-embedding will be performed.\n")
+
+    setup_logging(args.verbose if hasattr(args, 'verbose') else False)
+    logger = logging.getLogger(__name__)
+
+    try:
+        # Create default config for CLI
+        config = IndexConfig()
+        config.collection_name = collection_name
+        config.qdrant_connection_mode = "docker" if use_docker else "local"
+        config.skip_embedding = True  # Don't load embedding model for rebuild
+
+        # Create index service with specified collection
+        from src.services.index_service import get_index_service
+        index_service = get_index_service(config=config, collection_name=collection_name)
+
+        print("[{}] Starting keyword index rebuild...".format(
+            datetime.now().strftime("%H:%M:%S")
+        ))
+
+        # Rebuild keyword index
+        count = index_service.rebuild_keyword_index()
+
+        print("\n[{}] REBUILD COMPLETE".format(datetime.now().strftime("%H:%M:%S")))
+        print("  Documents indexed: {:,}".format(count))
+
+        # Close the index service
+        index_service.close()
+
+        return 0
+
+    except Exception as e:
+        logger.exception("Rebuild keyword index failed")
+        print("\n[ERROR] Rebuild failed: {}".format(str(e)))
+        return 1
+
+
+def create_parser() -> argparse.ArgumentParser:
+    """Create the argument parser with subcommands."""
+    parser = argparse.ArgumentParser(
+        description="Umberto CLI - Durable document indexing system",
+        formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+
+    subparsers = parser.add_subparsers(dest='command', help='Available commands')
+
+    # Index command
+    index_parser = subparsers.add_parser('index', help='Index documents from a directory')
+    index_parser.add_argument(
+        '--input-dir',
+        type=str,
+        required=True,
+        help='Directory containing documents to index'
+    )
+    index_parser.add_argument(
+        '--collection',
+        type=str,
+        default='umberto',
+        help='Collection name to index into (default: umberto)'
+    )
+    index_parser.add_argument(
+        '--resume',
+        action='store_true',
+        help='Resume from existing checkpoint'
+    )
+    index_parser.add_argument(
+        '--new-only',
+        action='store_true',
+        help='Only index new files not already in the index (smart sync)'
+    )
+    index_parser.add_argument(
+        '--clear-checkpoints',
+        action='store_true',
+        help='Clear checkpoints before starting'
+    )
+    index_parser.add_argument(
+        '--docker',
+        action='store_true',
+        default=True,
+        help='Connect to Qdrant in Docker (default: True)'
+    )
+    index_parser.add_argument(
+        '--local',
+        action='store_false',
+        dest='docker',
+        help='Use local file storage instead of Docker'
+    )
+    index_parser.add_argument(
+        '--batch-size',
+        type=int,
+        default=50,
+        help='Documents per batch (default: 50)'
+    )
+    index_parser.add_argument(
+        '--commit-every',
+        type=int,
+        default=50,
+        help='Commit after N documents (default: 50)'
+    )
+    index_parser.add_argument(
+        '--commit-every-seconds',
+        type=int,
+        default=60,
+        help='Commit after N seconds (default: 60)'
+    )
+    index_parser.add_argument(
+        '--sync-whoosh',
+        action='store_true',
+        default=True,
+        help='Sync Tantivy after indexing (default: True)'
+    )
+    index_parser.add_argument(
+        '--no-sync-whoosh',
+        action='store_false',
+        dest='sync_whoosh',
+        help='Disable Tantivy sync after indexing'
+    )
+    index_parser.add_argument(
+        '--verbose',
+        action='store_true',
+        help='Enable verbose logging'
+    )
+
+    # Health command
+    health_parser = subparsers.add_parser('health', help='Show index health status')
+    health_parser.add_argument(
+        '--verbose',
+        action='store_true',
+        help='Enable verbose logging'
+    )
+
+    # Checkpoint command
+    checkpoint_parser = subparsers.add_parser('checkpoint', help='Manage checkpoints')
+    checkpoint_parser.add_argument(
+        '--clear',
+        action='store_true',
+        help='Clear all checkpoints'
+    )
+    checkpoint_parser.add_argument(
+        '--verbose',
+        action='store_true',
+        help='Enable verbose logging'
+    )
+
+    # Rebuild keyword index command
+    rebuild_parser = subparsers.add_parser('rebuild-keyword', help='Rebuild keyword search index from Qdrant (no re-embedding)')
+    rebuild_parser.add_argument(
+        '--collection',
+        type=str,
+        default='umberto',
+        help='Collection name to rebuild keyword index for (default: umberto)'
+    )
+    rebuild_parser.add_argument(
+        '--docker',
+        action='store_true',
+        default=True,
+        help='Connect to Qdrant in Docker (default: True)'
+    )
+    rebuild_parser.add_argument(
+        '--local',
+        action='store_false',
+        dest='docker',
+        help='Use local file storage instead of Docker'
+    )
+    rebuild_parser.add_argument(
+        '--verbose',
+        action='store_true',
+        help='Enable verbose logging'
+    )
+
+    return parser
+
+
+def cli():
+    """Main CLI entry point."""
+    parser = create_parser()
+    args = parser.parse_args()
+
+    if args.command is None:
+        parser.print_help()
+        return 1
+
+    # Execute the appropriate command
+    if args.command == 'index':
+        return cmd_index(args)
+    elif args.command == 'health':
+        return cmd_health(args)
+    elif args.command == 'checkpoint':
+        return cmd_checkpoint(args)
+    elif args.command == 'rebuild-keyword':
+        return cmd_rebuild_keyword(args)
+    else:
+        parser.print_help()
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(cli())

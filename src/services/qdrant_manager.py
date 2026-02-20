@@ -20,14 +20,24 @@ logger = logging.getLogger(__name__)
 class QdrantConfig:
     """Qdrant configuration."""
 
-    collection_name: str = "umberto_documents"
-    vector_size: int = 1024  # BGE-m3 dimension
+    collection_name: str = "umberto"
+    vector_size: int = 384  # Default for MiniLM
     distance: str = "Cosine"
+
+    # Connection mode: "local", "docker", "cloud"
+    connection_mode: str = "local"
+
+    # Local mode
     path: Optional[str] = None  # Local storage path
-    url: Optional[str] = None  # Remote URL
+
+    # Remote mode (Docker/Cloud)
+    url: str = "http://localhost:6333"
+    api_key: str = ""  # For Qdrant Cloud
+
+    # Connection settings
     port: int = 6333
     grpc_port: int = 6334
-    prefer_grpc: bool = True
+    prefer_grpc: bool = False  # Use HTTP for compatibility
     force_recreate: bool = False
 
 
@@ -35,7 +45,7 @@ class QdrantConfig:
 class EmbeddingPoint:
     """Single embedding point stored in Qdrant."""
 
-    point_id: int
+    point_id: str
     vector: List[float]
     payload: Dict[str, Any]
 
@@ -47,7 +57,7 @@ class EmbeddingPoint:
 class SearchResult:
     """Search result from Qdrant."""
 
-    point_id: int
+    point_id: str
     score: float
     payload: Dict[str, Any]
 
@@ -92,27 +102,43 @@ class QdrantManager:
         return self._client
 
     def _initialize_client(self) -> None:
-        """Initialize Qdrant client."""
+        """Initialize Qdrant client based on connection mode."""
         try:
             from qdrant_client import QdrantClient
             from qdrant_client.models import VectorParams, Distance, HnswConfigDiff
 
-            if self.config.path:
+            if self.config.connection_mode == "local" and self.config.path:
                 # Local persistent storage
                 self._client = QdrantClient(path=self.config.path)
                 logger.info(
                     f"Qdrant initialized with local storage: {self.config.path}"
                 )
-            elif self.config.url:
-                # Remote server
-                self._client = QdrantClient(
-                    url=self.config.url,
-                    port=self.config.port,
-                    grpc_port=self.config.grpc_port
-                    if self.config.prefer_grpc
-                    else None,
-                    prefer_grpc=self.config.prefer_grpc,
+            elif self.config.connection_mode in ("docker", "cloud"):
+                # Remote server (Docker or Cloud)
+                # Force REST API to avoid gRPC version issues
+                kwargs = {
+                    "url": self.config.url,
+                    "port": self.config.port,
+                    "prefer_grpc": False,  # Force REST API
+                }
+                # Add API key for cloud mode
+                if self.config.connection_mode == "cloud" and self.config.api_key:
+                    kwargs["api_key"] = self.config.api_key
+
+                self._client = QdrantClient(**kwargs)
+                logger.info(
+                    f"Qdrant connected to {self.config.connection_mode}: {self.config.url}"
                 )
+            elif self.config.path:
+                # Fallback: local path
+                self._client = QdrantClient(path=self.config.path)
+                logger.info(f"Qdrant initialized with local storage: {self.config.path}")
+            elif self.config.url:
+                # Fallback: remote URL without explicit mode
+                kwargs = {"url": self.config.url}
+                if self.config.api_key:
+                    kwargs["api_key"] = self.config.api_key
+                self._client = QdrantClient(**kwargs)
                 logger.info(f"Qdrant connected to remote: {self.config.url}")
             else:
                 # In-memory (for testing)
@@ -133,25 +159,28 @@ class QdrantManager:
             VectorParams,
             Distance,
             HnswConfigDiff,
-            ScalarQuantization,
-            ScalarType,
         )
 
         try:
             collection_name = self.config.collection_name
 
-            # Check if collection exists
-            if self.client.collection_exists(collection_name):
+            # Check if collection exists - use get_collection instead of collection_exists
+            # (older Qdrant versions don't have collection_exists)
+            try:
+                info = self.client.get_collection(collection_name)
+                # Collection exists
                 if self.config.force_recreate:
                     logger.warning(f"Recreating collection: {collection_name}")
                     self.client.delete_collection(collection_name)
                 else:
                     logger.info(f"Collection already exists: {collection_name}")
                     self._collection_initialized = True
-                    # Get current point count
-                    info = self.client.get_collection(collection_name)
                     self._point_counter = info.points_count
                     return False
+            except Exception as e:
+                # Collection doesn't exist, will create it
+                if "not found" not in str(e).lower():
+                    logger.warning(f"Error checking collection: {e}")
 
             # Create collection with optimized HNSW config
             self.client.create_collection(
@@ -165,21 +194,6 @@ class QdrantManager:
                 ),
             )
 
-            # Enable scalar quantization for memory efficiency (newer API)
-            try:
-                from qdrant_client.models import ScalarQuantizationConfig
-
-                self.client.update_collection(
-                    collection_name=collection_name,
-                    quantization_config=ScalarQuantizationConfig(
-                        scalar=ScalarType.INT8, always_ram=True
-                    ),
-                )
-            except Exception as e:
-                logger.warning(
-                    f"Quantization config failed (may need newer Qdrant): {e}"
-                )
-
             self._collection_initialized = True
             self._point_counter = 0
             logger.info(f"Collection created: {collection_name}")
@@ -189,10 +203,9 @@ class QdrantManager:
             logger.error(f"Failed to initialize collection: {e}")
             raise
 
-    def _next_point_id(self) -> int:
-        """Generate unique point ID."""
-        self._point_counter += 1
-        return self._point_counter
+    def _next_point_id(self) -> str:
+        """Generate unique point ID using UUID."""
+        return str(uuid.uuid4())
 
     def upsert_embeddings(
         self,
@@ -242,7 +255,7 @@ class QdrantManager:
             self.client.upsert(
                 collection_name=self.config.collection_name,
                 points=points,
-                wait=True,  # Wait for confirmation
+                wait=True,  # Wait for confirmation to prevent data loss
             )
 
             total_points += len(points)
@@ -343,21 +356,40 @@ class QdrantManager:
         """
         from qdrant_client.models import Filter, FieldCondition, MatchValue
 
-        results = self.client.query_points(
-            collection_name=self.config.collection_name,
-            query=[0.0] * self.config.vector_size,  # Dummy query
-            query_filter=Filter(
-                must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))]
-            ),
-            limit=10000,  # Get all chunks for document
-            with_payload=True,
-            with_vectors=False,
-        )
+        # Use scroll API with filter instead of dummy vector query
+        results = []
+        scroll_offset = None
 
-        return [
-            SearchResult(point_id=p.id, score=0.0, payload=p.payload or {})
-            for p in results.points
-        ]
+        while True:
+            try:
+                scroll_result = self.client.scroll(
+                    collection_name=self.config.collection_name,
+                    scroll_filter=Filter(
+                        must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))]
+                    ),
+                    limit=100,
+                    offset=scroll_offset,
+                    with_payload=True,
+                    with_vectors=False,
+                )
+
+                points = scroll_result[0]
+                scroll_offset = scroll_result[1]
+
+                for p in points:
+                    results.append(SearchResult(
+                        point_id=str(p.id),
+                        score=0.0,
+                        payload=p.payload or {}
+                    ))
+
+                if scroll_offset is None:
+                    break
+            except Exception as e:
+                logger.warning(f"Scroll error, falling back: {e}")
+                break
+
+        return results
 
     def delete_by_doc_id(self, doc_id: str) -> int:
         """
@@ -444,9 +476,14 @@ class QdrantManager:
             return {"healthy": False, "status": "error", "error": str(e)}
 
     def close(self) -> None:
-        """Close Qdrant client."""
+        """Close Qdrant client properly to ensure data is saved."""
         if self._client:
-            # Qdrant client doesn't have explicit close
+            try:
+                # Try to flush to ensure data is written
+                if hasattr(self._client, 'flush'):
+                    self._client.flush()
+            except Exception:
+                pass
             self._client = None
 
 
@@ -454,20 +491,33 @@ class LocalQdrantManager(QdrantManager):
     """
     QdrantManager with automatic local storage.
     Use this for standalone desktop application.
+
+    Supports:
+    - Local mode: Embedded storage (good for <20K vectors)
+    - Docker mode: Connect to Qdrant in Docker
+    - Cloud mode: Connect to Qdrant Cloud
     """
 
     def __init__(
         self,
         data_dir: str = "./data/qdrant",
-        collection_name: str = "umberto_documents",
+        collection_name: str = "umberto",
+        vector_size: int = 384,
+        connection_mode: str = "local",
+        server_url: str = "http://localhost:6333",
+        api_key: str = "",
     ):
-        # Ensure data directory exists
-        Path(data_dir).mkdir(parents=True, exist_ok=True)
+        # For local mode, ensure data directory exists
+        if connection_mode == "local":
+            Path(data_dir).mkdir(parents=True, exist_ok=True)
 
         config = QdrantConfig(
             collection_name=collection_name,
-            path=data_dir,
-            vector_size=1024,  # BGE-m3
+            vector_size=vector_size,
+            connection_mode=connection_mode,
+            path=data_dir if connection_mode == "local" else None,
+            url=server_url if connection_mode in ("docker", "cloud") else None,
+            api_key=api_key if connection_mode == "cloud" else "",
         )
         super().__init__(config)
 
@@ -475,16 +525,62 @@ class LocalQdrantManager(QdrantManager):
         """Ensure collection is ready for use."""
         return self.initialize_collection()
 
+    def close(self) -> None:
+        """Close Qdrant and optionally delete lock file."""
+        # Only delete lock file in local mode if we can verify it's safe
+        if self.config.connection_mode == "local" and self.config.path:
+            lock_path = Path(self.config.path) / ".lock"
+            if lock_path.exists():
+                try:
+                    # Check if another process has the lock by trying to open it exclusively
+                    # If successful, no other process is using it
+                    import fcntl
+                    try:
+                        with open(lock_path, 'a') as f:
+                            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            # We got the lock, safe to delete
+                            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                            lock_path.unlink()
+                            logger.info("Deleted Qdrant lock file")
+                    except (IOError, OSError):
+                        # Another process has the lock, don't delete
+                        logger.warning("Qdrant lock file is in use by another process, keeping it")
+                except Exception as e:
+                    logger.warning(f"Could not delete lock file: {e}")
+
+        # Then close client
+        super().close()
+
 
 # Global instance factory
 _qdrant_manager: Optional[LocalQdrantManager] = None
 
 
 def get_qdrant_manager(
-    data_dir: str = "./data/qdrant", collection_name: str = "umberto_documents"
+    data_dir: str = "./data/qdrant",
+    collection_name: str = "umberto",
+    vector_size: int = 384,
+    connection_mode: str = "local",
+    server_url: str = "http://localhost:6333",
+    api_key: str = "",
 ) -> LocalQdrantManager:
     """Get global Qdrant manager instance."""
     global _qdrant_manager
     if _qdrant_manager is None:
-        _qdrant_manager = LocalQdrantManager(data_dir, collection_name)
+        _qdrant_manager = LocalQdrantManager(
+            data_dir=data_dir,
+            collection_name=collection_name,
+            vector_size=vector_size,
+            connection_mode=connection_mode,
+            server_url=server_url,
+            api_key=api_key,
+        )
     return _qdrant_manager
+
+
+def reset_qdrant_manager() -> None:
+    """Reset global Qdrant manager (for testing or reconfiguration)."""
+    global _qdrant_manager
+    if _qdrant_manager is not None:
+        _qdrant_manager.close()
+    _qdrant_manager = None

@@ -1,5 +1,11 @@
 # Umberto - Technical Specification
 
+## ⚠️ GUI Design Principle
+
+**Settings dialog should NEVER require restart.** All settings changes should apply immediately without closing or restarting the app.
+
+---
+
 ## ⚠️ CRITICAL: Architecture Change
 
 **Qdrant is used for PERSISTENT vector storage.** Embeddings are computed ONCE during indexing and stored in Qdrant. Searches query the stored embeddings - NO re-embedding during search.

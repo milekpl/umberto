@@ -9,13 +9,13 @@ dataclasses-json>=0.6.0
 scikit-learn>=1.3.0
 
 # === Vector Database (Persistent Storage) ===
-qdrant-client>=1.6.0
+qdrant-client==1.16.2
 
 # === Keyword Search (Disk-Based) ===
-whoosh>=2.7.0
+tantivy>=0.22.0  # Fast Rust-based search, pure Python wheels
 
 # === Document Extraction ===
-pypdf>=3.15.0
+# PDF: uses pdftotext (install poppler separately)
 python-docx>=1.1.0
 ebooklib>=0.18.0
 odfpy>=1.4.0
@@ -28,6 +28,7 @@ torchvision>=0.15.0
 transformers>=4.30.0
 tokenizers>=0.13.0
 accelerate>=0.20.0
+sentence-transformers>=2.2.0
 
 # === Optional: Better Performance ===
 # For CPU: Intel MKL or OpenBLAS (usually bundled with NumPy)
@@ -36,12 +37,14 @@ accelerate>=0.20.0
 # === Development & Testing ===
 pytest>=7.4.0
 pytest-cov>=4.1.0
+pytest-qt>=4.2.0
+pytest-xvfb>=1.0.0  # Virtual framebuffer for headless testing
 black>=23.0.0
 ruff>=0.1.0
 mypy>=1.4.0
 
-# === Optional: GUI Support ===
-PyQt6>=6.5.0  # GUI support
+# === Web UI ===
+streamlit>=1.30.0
 
 # === GPU Support (PyTorch with CUDA) ===
 # Install separately based on your CUDA version:

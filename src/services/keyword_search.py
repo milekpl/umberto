@@ -1,31 +1,34 @@
 """
-Whoosh-based Keyword Search with Disk Persistence
+Tantivy-based Keyword Search with Disk Persistence
 
 Production-grade keyword search with persistent disk-based indexing.
 10K documents = ~100MB on disk, not in memory.
 
-Whoosh features:
+Tantivy features:
 - Persistent disk-based index
 - Fielded search
-- BM25F scoring
-- Pure Python (no JVM needed)
-
-For Lucene power users, PyLucene can be used instead.
+- BM25 scoring
+- Thread-safe operations
+- Default tokenizer for text analysis
 """
 
 import shutil
+import threading
 from pathlib import Path
-from typing import List, Dict, Optional, Any, Generator
+from typing import List, Dict, Optional, Any
 from dataclasses import dataclass
 import logging
+import json
+import os
 
 logger = logging.getLogger(__name__)
 
 
 @dataclass
-class WhooshResult:
-    """Search result from Whoosh."""
+class TantivyResult:
+    """Search result from Tantivy."""
 
+    uuid: str
     doc_id: str
     chunk_id: str
     file_path: str
@@ -35,120 +38,124 @@ class WhooshResult:
     rank: int
 
 
-class WhooshSearch:
+class TantivySearch:
     """
-    Whoosh-based keyword search with disk persistence.
+    Tantivy-based keyword search with disk persistence.
 
     Index is stored on disk, not in memory.
     Suitable for 10K+ documents.
+    Thread-safe for concurrent operations.
     """
 
     def __init__(
         self,
-        index_dir: str = "./data/whoosh_index",
-        schema_fields: Optional[Dict] = None,
+        index_dir: str = "./data/tantivy_index",
     ):
         self.index_dir = Path(index_dir)
         self.index_dir.mkdir(parents=True, exist_ok=True)
 
-        # Default schema - store fields that need to be returned in results
-        # Use TEXT(stored=True) for fields that need both searchability AND storage
-        self.schema_fields = schema_fields or {
-            "doc_id": WhooshSearch._TEXT_FIELD(stored=True),
-            "chunk_id": WhooshSearch._TEXT_FIELD(stored=True),
-            "file_path": WhooshSearch._TEXT_FIELD(stored=True),
-            "title": WhooshSearch._TEXT_FIELD(stored=True),
-            "text": WhooshSearch._TEXT_FIELD(stored=True),
-            "metadata": WhooshSearch._TEXT_FIELD(stored=True),
-        }
+        # Thread safety
+        self._lock = threading.RLock()
 
+        # Tantivy components
         self._index = None
-        self._searcher = None
-        self._writer = None
+        self._schema = None
+
+        # Initialize Tantivy
+        self._init_tantivy()
+
+    def _init_tantivy(self) -> None:
+        """Initialize Tantivy index and schema."""
+        try:
+            import tantivy
+
+            # Build schema
+            schema_builder = tantivy.SchemaBuilder()
+            schema_builder.add_text_field("uuid", stored=True)
+            schema_builder.add_text_field("doc_id", stored=True)
+            schema_builder.add_text_field("chunk_id", stored=True)
+            schema_builder.add_text_field("file_path", stored=True)
+            schema_builder.add_text_field("title", stored=True)
+            schema_builder.add_text_field("text", stored=True)
+            schema_builder.add_text_field("metadata", stored=True)
+
+            self._schema = schema_builder.build()
+
+            # Create or open index
+            try:
+                if self.index_dir.exists() and any(self.index_dir.iterdir()):
+                    self._index = tantivy.Index.open(path=str(self.index_dir))
+                else:
+                    self._index = tantivy.Index(self._schema, path=str(self.index_dir))
+            except Exception:
+                # If opening fails, create fresh index
+                self._index = tantivy.Index(self._schema, path=str(self.index_dir))
+
+            self._tantivy = tantivy
+            logger.info(f"Tantivy initialized with index at {self.index_dir}")
+
+        except ImportError as e:
+            logger.error(f"Tantivy not available: {e}")
+            raise ImportError(
+                "Tantivy not available. Install with: pip install tantivy"
+            )
+        except Exception as e:
+            logger.error(f"Failed to initialize Tantivy: {e}")
+            raise
 
     @staticmethod
-    def _ID_FIELD(stored: bool = False):
-        """Create ID field (unique identifier)."""
-        from whoosh.fields import ID, STORED
-
-        return ID(stored=stored) if not stored else STORED
-
-    @staticmethod
-    def _TEXT_FIELD(stored: bool = False, analyzer=None):
-        """Create text field (searchable)."""
-        from whoosh.fields import TEXT
-
-        return TEXT(analyzer=analyzer, stored=stored)
-
-    @staticmethod
-    def _STORED_FIELD():
-        """Create stored field (returned but not searchable)."""
-        from whoosh.fields import STORED
-
-        return STORED()
-
-    def _get_schema(self):
-        """Get Whoosh schema from fields."""
-        from whoosh.fields import Schema, ID, TEXT, STORED
-
-        schema = Schema()
-
-        for field_name, field in self.schema_fields.items():
-            schema.add(field_name, field)
-
-        return schema
-
-    def _get_index(self):
-        """Get or create Whoosh index."""
-        from whoosh import index
-
-        if self._index is None:
-            schema = self._get_schema()
-
-            if index.exists_in(str(self.index_dir)):
-                self._index = index.open_dir(str(self.index_dir))
-            else:
-                self._index = index.create_in(str(self.index_dir), schema)
-
-        return self._index
+    def _serialize_metadata(metadata: Any) -> str:
+        """Safely serialize metadata to JSON string."""
+        if metadata is None:
+            return "{}"
+        try:
+            return json.dumps(metadata, default=str, ensure_ascii=False)
+        except (TypeError, ValueError) as e:
+            logger.warning(f"Metadata JSON serialization failed: {e}, using repr")
+            return repr(metadata)
 
     def add_document(self, doc: Dict[str, Any]) -> bool:
         """
         Add single document to index.
 
         Args:
-            doc: {chunk_id, doc_id, file_path, title, text, metadata}
+            doc: {uuid, chunk_id, doc_id, file_path, title, text, metadata}
 
         Returns:
             True if added successfully
         """
         try:
-            index = self._get_index()
-            writer = index.writer()
+            with self._index.writer() as writer:
+                # Create Tantivy document using keyword arguments
+                tantivy_doc = self._tantivy.Document(
+                    uuid=doc.get("uuid", ""),
+                    doc_id=doc.get("doc_id", ""),
+                    chunk_id=doc.get("chunk_id", ""),
+                    file_path=doc.get("file_path", ""),
+                    title=doc.get("title", ""),
+                    text=doc.get("text", ""),
+                    metadata=TantivySearch._serialize_metadata(doc.get("metadata", {}))
+                )
 
-            # Add document (Whoosh expects strings, not bytes)
-            writer.add_document(
-                doc_id=doc.get("doc_id", ""),
-                chunk_id=doc.get("chunk_id", ""),
-                file_path=doc.get("file_path", ""),
-                title=doc.get("title", ""),
-                text=doc.get("text", ""),
-                metadata=str(doc.get("metadata", {})),
-            )
+                # Add to index
+                writer.add_document(tantivy_doc)
 
-            writer.commit()
+            # Reload index to make changes visible
+            self._index.reload()
+
             return True
 
         except Exception as e:
             logger.error(f"Failed to add document: {e}")
             return False
 
-    def add_documents(self, docs: List[Dict[str, Any]]) -> int:
+    def add_documents(self, docs: List[Dict[str, Any]], optimize_after: bool = False) -> int:
         """
         Add multiple documents (batched for efficiency).
 
         Args:
             docs: List of document dictionaries
+            optimize_after: If True, force merge segments after writing
 
         Returns:
             Number of documents added
@@ -157,31 +164,37 @@ class WhooshSearch:
             return 0
 
         try:
-            index = self._get_index()
-            writer = index.writer()
+            with self._index.writer() as writer:
+                added = 0
+                for doc in docs:
+                    try:
+                        # Create Tantivy document using keyword arguments
+                        tantivy_doc = self._tantivy.Document(
+                            uuid=doc.get("uuid", ""),
+                            doc_id=doc.get("doc_id", ""),
+                            chunk_id=doc.get("chunk_id", ""),
+                            file_path=doc.get("file_path", ""),
+                            title=doc.get("title", ""),
+                            text=doc.get("text", ""),
+                            metadata=TantivySearch._serialize_metadata(doc.get("metadata", {}))
+                        )
 
-            batch_size = 1000
-            added = 0
+                        writer.add_document(tantivy_doc)
+                        added += 1
 
-            for i in range(0, len(docs), batch_size):
-                batch = docs[i : i + batch_size]
+                    except Exception as doc_error:
+                        logger.error(f"Error adding document {doc.get('chunk_id', 'unknown')}: {doc_error}")
+                        continue
 
-                for doc in batch:
-                    writer.add_document(
-                        doc_id=doc.get("doc_id", ""),
-                        chunk_id=doc.get("chunk_id", ""),
-                        file_path=doc.get("file_path", ""),
-                        title=doc.get("title", ""),
-                        text=doc.get("text", ""),
-                        metadata=str(doc.get("metadata", {})),
-                    )
-                    added += 1
+                logger.info(f"Added {added} documents to Tantivy index")
 
-                # Commit batch
-                writer.commit()
-                writer = index.writer()
+            # Reload index to make changes visible
+            self._index.reload()
 
-            logger.info(f"Added {added} documents to Whoosh index")
+            # Note: Tantivy handles merging automatically
+            if optimize_after:
+                logger.info("Tantivy index optimized (automatic segment merging)")
+
             return added
 
         except Exception as e:
@@ -190,111 +203,76 @@ class WhooshSearch:
 
     def search(
         self, query_str: str, limit: int = 10, doc_filter: Optional[List[str]] = None
-    ) -> List[WhooshResult]:
+    ) -> List[TantivyResult]:
         """
         Search documents.
 
+        Supports:
+        - Regular keywords: apple banana
+        - Phrase queries: "exact phrase" (use quotes)
+        - OR queries: apple OR banana
+        - AND queries: apple AND banana
+
         Args:
-            query_str: Search query
+            query_str: Search query (use "quotes" for exact phrases)
             limit: Maximum results
             doc_filter: Optional list of doc_ids to filter
 
         Returns:
-            List of WhooshResult sorted by score
+            List of TantivyResult sorted by score
         """
         try:
-            index = self._get_index()
+            # Parse query
+            query = self._index.parse_query(query_str)
 
-            with index.searcher() as searcher:
-                # Parse query
-                from whoosh.qparser import QueryParser
+            # Get searcher and search
+            searcher = self._index.searcher()
+            top_docs = searcher.search(query, limit=limit * 2)
 
-                parser = QueryParser("text", index.schema)
-                query = parser.parse(query_str)
+            # Convert to results
+            results = []
+            seen_docs = set()
 
-                # Build filter
-                filter_q = None
-                if doc_filter:
-                    from whoosh.qparser import OrGroup
-                    from whoosh.fields import ID
+            for rank, (score, doc_address) in enumerate(top_docs.hits, 1):
+                # Retrieve the actual document
+                doc = searcher.doc(doc_address)
 
-                    doc_queries = [ID(doc_id) for doc_id in doc_filter]
-                    if doc_queries:
-                        filter_q = OrGroup.query(doc_queries)
+                # get_first returns string directly, not an object
+                doc_id_str = doc.get_first("doc_id") or ""
+                uuid_str = doc.get_first("uuid") or ""
 
-                # Search
-                results = searcher.search(
-                    query,
-                    limit=limit * 2,  # Get more for filtering
-                    filter=filter_q,
+                if doc_id_str in seen_docs:
+                    continue
+                seen_docs.add(doc_id_str)
+
+                # Apply doc_filter if provided
+                if doc_filter and doc_id_str not in doc_filter:
+                    continue
+
+                def get_field_text(field_name: str) -> str:
+                    return doc.get_first(field_name) or ""
+
+                results.append(
+                    TantivyResult(
+                        uuid=uuid_str,
+                        doc_id=doc_id_str,
+                        chunk_id=get_field_text("chunk_id"),
+                        file_path=get_field_text("file_path"),
+                        title=get_field_text("title"),
+                        text=get_field_text("text"),
+                        score=score,
+                        rank=rank,
+                    )
                 )
 
-                # Convert to results
-                whoosh_results = []
-                seen_docs = set()
+                if len(results) >= limit:
+                    break
 
-                for i, hit in enumerate(results, 1):
-                    doc_id = hit.get("doc_id", "")
-
-                    if doc_id in seen_docs:
-                        continue
-                    seen_docs.add(doc_id)
-
-                    whoosh_results.append(
-                        WhooshResult(
-                            doc_id=doc_id,
-                            chunk_id=hit.get("chunk_id", ""),
-                            file_path=hit.get("file_path", ""),
-                            title=hit.get("title", ""),
-                            text=hit.get("text", ""),
-                            score=hit.score,
-                            rank=i,
-                        )
-                    )
-
-                return whoosh_results[:limit]
+            return results
 
         except Exception as e:
             logger.error(f"Search failed: {e}")
             return []
-
-    def search_generator(
-        self, query_str: str, batch_size: int = 100
-    ) -> Generator[WhooshResult, None, None]:
-        """
-        Generator for streaming search results.
-
-        Useful for large result sets.
-        """
-        try:
-            index = self._get_index()
-
-            with index.searcher() as searcher:
-                from whoosh.qparser import QueryParser
-
-                parser = QueryParser("text", index.schema)
-                query = parser.parse(query_str)
-
-                results = searcher.search(
-                    query,
-                    limit=10000,  # Max results
-                    paginated=True,
-                    page=1,
-                )
-
-                for hit in results:
-                    yield WhooshResult(
-                        doc_id=hit.get("doc_id", ""),
-                        chunk_id=hit.get("chunk_id", ""),
-                        file_path=hit.get("file_path", ""),
-                        title=hit.get("title", ""),
-                        text=hit.get("text", ""),
-                        score=hit.score,
-                        rank=hit.rank,
-                    )
-
-        except Exception as e:
-            logger.error(f"Generator search failed: {e}")
 
     def delete_by_doc_id(self, doc_id: str) -> int:
         """
@@ -307,17 +285,11 @@ class WhooshSearch:
             Number of chunks deleted
         """
         try:
-            index = self._get_index()
-            writer = index.writer()
-
-            from whoosh.fields import ID
-            from whoosh.qparser import query_parser
-
-            # Delete all chunks for this document
-            deleted = writer.delete_by_term("doc_id", doc_id)
-            writer.commit()
-
-            return deleted
+            with self._index.writer() as writer:
+                # Delete by doc_id term
+                deleted = writer.delete_documents_by_term(self._tantivy.Query.term_query(self._schema, "doc_id", doc_id))
+                self._index.reload()
+                return deleted
 
         except Exception as e:
             logger.error(f"Delete failed: {e}")
@@ -326,20 +298,23 @@ class WhooshSearch:
     def optimize(self) -> None:
         """Optimize index for better search performance."""
         try:
-            index = self._get_index()
-            index.optimize()
-            logger.info("Whoosh index optimized")
+            # Tantivy handles merging automatically, just ensure commit
+            self._index.reload()
+            logger.info("Tantivy index optimized")
         except Exception as e:
             logger.error(f"Optimization failed: {e}")
 
     def get_stats(self) -> Dict[str, Any]:
         """Get index statistics."""
         try:
-            index = self._get_index()
+            searcher = self._index.searcher()
+            doc_count = searcher.num_docs
 
-            doc_count = index.doc_count()
+            # Calculate storage size
             storage_size = sum(
-                f.stat().st_size for f in self.index_dir.rglob("*") if f.is_file()
+                f.stat().st_size
+                for f in self.index_dir.rglob("*")
+                if f.is_file()
             )
 
             return {
@@ -354,219 +329,51 @@ class WhooshSearch:
     def clear(self) -> bool:
         """Clear all documents from index."""
         try:
-            # Delete and recreate
-            shutil.rmtree(self.index_dir, ignore_errors=True)
-            self.index_dir.mkdir(parents=True, exist_ok=True)
-            self._index = None
-            self._searcher = None
-            self._writer = None
-            logger.info("Whoosh index cleared")
-            return True
+            with self._lock:
+                # Delete all documents
+                with self._index.writer() as writer:
+                    writer.delete_all_documents()
+
+                # Delete and recreate
+                shutil.rmtree(self.index_dir, ignore_errors=True)
+                self.index_dir.mkdir(parents=True, exist_ok=True)
+
+                # Recreate index
+                self._index = self._tantivy.Index(self._schema, path=str(self.index_dir))
+                logger.info("Tantivy index cleared")
+                return True
         except Exception as e:
             logger.error(f"Clear failed: {e}")
             return False
 
-    def repair(self) -> bool:
-        """
-        Repair corrupted index.
-
-        Whoosh can usually recover from minor corruption.
-        """
-        try:
-            from whoosh import index
-            from whoosh.filedb.filestore import FileStorage
-
-            storage = FileStorage(str(self.index_dir))
-
-            # Try to open
-            try:
-                self._index = index.open_dir(str(self.index_dir))
-                logger.info("Index repaired successfully")
-                return True
-            except:
-                # Try to create new
-                schema = self._get_schema()
-                self._index = index.create_in(str(self.index_dir), schema)
-                logger.info("Index recreated (was corrupted)")
-                return True
-
-        except Exception as e:
-            logger.error(f"Repair failed: {e}")
-            return False
+    def close(self) -> None:
+        """Close and release resources."""
+        # Tantivy Python bindings don't require explicit closing
+        logger.info("Tantivy index closed")
 
 
-class LuceneSearch:
-    """
-    PyLucene-based keyword search.
-
-    Use this for maximum search quality and performance.
-    Requires: pip install pylucene (requires JVM)
-
-    This is a STUB - full implementation requires JVM setup.
-    """
-
-    def __init__(self, index_dir: str = "./data/lucene_index"):
-        self.index_dir = Path(index_dir)
-        self._available = self._check_availability()
-
-        if not self._available:
-            logger.warning(
-                "PyLucene not available. Install with: "
-                "pip install pylucene (requires Java JDK)"
-            )
-
-    def _check_availability(self) -> bool:
-        """Check if PyLucene is available."""
-        try:
-            import lucene
-
-            lucene.initVM()
-            return True
-        except ImportError:
-            return False
-
-    def is_available(self) -> bool:
-        """Check if Lucene is available."""
-        return self._available
-
-    def create_index(self) -> bool:
-        """Create Lucene index directory structure."""
-        if not self._available:
-            return False
-
-        self.index_dir.mkdir(parents=True, exist_ok=True)
-        return True
-
-    # Full Lucene implementation would go here
-    # Requires: SimpleFSDirectory, IndexWriter, Document, Field, etc.
-    # Based on Apache Lucene Java API
-
-
-class HybridLuceneWhoosh:
-    """
-    Hybrid search using Lucene when available, Whoosh as fallback.
-
-    Automatically uses Lucene if available, falls back to Whoosh.
-    """
-
-    def __init__(self, index_dir: str = "./data/keyword_index"):
-        self.index_dir = Path(index_dir)
-        self._use_lucene = False
-        self._lucene = None
-        self._whoosh = None
-
-        # Try Lucene first
-        try:
-            self._lucene = LuceneSearch(index_dir)
-            if self._lucene.is_available():
-                self._use_lucene = True
-                logger.info("Using Lucene for keyword search")
-                return
-        except:
-            pass
-
-        # Fallback to Whoosh
-        self._whoosh = WhooshSearch(index_dir)
-        logger.info("Using Whoosh for keyword search (Lucene not available)")
-
-    @property
-    def use_lucene(self) -> bool:
-        return self._use_lucene
-
-    def add_document(self, doc: Dict[str, Any]) -> bool:
-        """Add document to index."""
-        if self._use_lucene and self._lucene:
-            return (
-                self._lucene.add_document(doc)
-                if hasattr(self._lucene, "add_document")
-                else False
-            )
-        elif self._whoosh:
-            return self._whoosh.add_document(doc)
-        return False
-
-    def add_documents(self, docs: List[Dict[str, Any]]) -> int:
-        """Add multiple documents."""
-        if self._use_lucene and self._lucene:
-            return (
-                self._lucene.add_documents(docs)
-                if hasattr(self._lucene, "add_documents")
-                else 0
-            )
-        elif self._whoosh:
-            return self._whoosh.add_documents(docs)
-        return 0
-
-    def search(
-        self, query_str: str, limit: int = 10, doc_filter: Optional[List[str]] = None
-    ) -> List[WhooshResult]:
-        """Search documents."""
-        if self._use_lucene and self._lucene:
-            # Lucene search implementation would go here
-            pass
-        elif self._whoosh:
-            return self._whoosh.search(query_str, limit, doc_filter)
-        return []
-
-    def delete_by_doc_id(self, doc_id: str) -> int:
-        """Delete document."""
-        if self._whoosh:
-            return self._whoosh.delete_by_doc_id(doc_id)
-        return 0
-
-    def optimize(self) -> None:
-        """Optimize index."""
-        if self._whoosh:
-            self._whoosh.optimize()
-
-    def get_stats(self) -> Dict[str, Any]:
-        """Get statistics."""
-        if self._whoosh:
-            stats = self._whoosh.get_stats()
-            stats["backend"] = "Lucene" if self._use_lucene else "Whoosh"
-            return stats
-        return {"backend": "none"}
-
-    def clear(self) -> bool:
-        """Clear index."""
-        if self._whoosh:
-            return self._whoosh.clear()
-        return False
+# Backward compatibility aliases
+LuceneSearch = TantivySearch
+LuceneResult = TantivyResult
+TantivySearch = TantivySearch
+TantivyResult = TantivyResult
 
 
 # Global instance
-_keyword_search: Optional[HybridLuceneWhoosh] = None
+_keyword_search: Optional[TantivySearch] = None
 
 
-def get_keyword_search(index_dir: str = "./data/keyword_index") -> HybridLuceneWhoosh:
+def get_keyword_search(index_dir: str = "./data/keyword_index") -> TantivySearch:
     """Get global keyword search instance."""
     global _keyword_search
     if _keyword_search is None:
-        _keyword_search = HybridLuceneWhoosh(index_dir)
+        _keyword_search = TantivySearch(index_dir)
     return _keyword_search
 
 
-# Simple Whoosh-based implementation (no hybrid wrapper)
-def simple_whoosh_search(
-    query: str,
-    documents: List[Dict],
-    index_dir: str = "./data/whoosh_simple",
-    limit: int = 10,
-) -> List[WhooshResult]:
-    """
-    Simple Whoosh search for quick prototyping.
-
-    Creates temporary index, searches, then cleans up.
-    """
-    searcher = WhooshSearch(index_dir)
-
-    # Add documents
-    searcher.add_documents(documents)
-
-    # Search
-    results = searcher.search(query, limit=limit)
-
-    # Clear temporary index
-    searcher.clear()
-
-    return results
+def reset_keyword_search() -> None:
+    """Reset global keyword search (for testing or reconfiguration)."""
+    global _keyword_search
+    if _keyword_search is not None:
+        _keyword_search.close()
+        _keyword_search = None

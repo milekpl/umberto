@@ -5,7 +5,7 @@ Extracts text from various document formats using pure Python libraries.
 No external services required (Tika-free).
 
 Supported formats:
-- PDF: pypdf
+- PDF: pdftotext (from poppler)
 - DOCX: python-docx
 - EPUB: ebooklib
 - ODT: odfpy
@@ -17,11 +17,15 @@ Supported formats:
 import os
 import re
 import shutil
+import subprocess
+import json
+import tempfile
 from pathlib import Path
 from typing import Optional, Dict, Any, Tuple
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
 import logging
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -90,23 +94,137 @@ class PlainTextExtractor(BaseExtractor):
             )
 
 
+class SafePDFExtractor:
+    """PDF extraction using pdftotext (from poppler)."""
+
+    # Class-level cache: None = not yet probed, "" = probed but not found,
+    # any other string = path to pdftotext binary.
+    _pdftotext_path_cache: Optional[str] = None
+    _pdftotext_probed: bool = False
+
+    def _get_pdftotext_path(self) -> Optional[str]:
+        """Find pdftotext executable (result is cached after first call)."""
+        if SafePDFExtractor._pdftotext_probed:
+            return SafePDFExtractor._pdftotext_path_cache
+
+        possible_paths = [
+            "pdftotext",
+            "C:\\poppler\\Library\\bin\\pdftotext.exe",
+            "C:\\Program Files\\poppler\\Library\\bin\\pdftotext.exe",
+        ]
+        # Suppress console window on Windows
+        import subprocess as _sp
+        kwargs = {}
+        if hasattr(_sp, "CREATE_NO_WINDOW"):
+            kwargs["creationflags"] = _sp.CREATE_NO_WINDOW
+        for path in possible_paths:
+            try:
+                # pdftotext -v exits with non-zero on some Poppler builds but
+                # still prints version info; treat any non-FileNotFoundError
+                # result as "found".
+                _sp.run(
+                    [path, "-v"],
+                    capture_output=True,
+                    timeout=5,
+                    **kwargs,
+                )
+                SafePDFExtractor._pdftotext_path_cache = path
+                SafePDFExtractor._pdftotext_probed = True
+                logger.info(f"pdftotext found at: {path}")
+                return path  # If we get here without FileNotFoundError, it exists
+            except FileNotFoundError:
+                continue
+            except _sp.TimeoutExpired:
+                continue
+
+        SafePDFExtractor._pdftotext_path_cache = None
+        SafePDFExtractor._pdftotext_probed = True
+        return None
+
+    def extract_safe(self, file_path: str, timeout: int = 30) -> ExtractedDocument:
+        """Extract PDF using pdftotext only (most stable)."""
+        # Try pdftotext (most stable)
+        pdftotext_path = self._get_pdftotext_path()
+        if pdftotext_path:
+            result = self._extract_pdftotext(pdftotext_path, file_path, timeout)
+            if result.success:
+                return result
+
+        # pdftotext not available
+        return ExtractedDocument(
+            file_path=file_path,
+            title=Path(file_path).stem,
+            text="",
+            metadata={"format": "pdf"},
+            success=False,
+            error="pdftotext not found. Install poppler: https://github.com/oschwartz10612/poppler-windows"
+        )
+
+    def _extract_pdftotext(self, pdftotext_path: str, file_path: str, timeout: int) -> ExtractedDocument:
+        """Extract using pdftotext."""
+        try:
+            # Suppress console window flash on Windows
+            kwargs = {}
+            if hasattr(subprocess, "CREATE_NO_WINDOW"):
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+            result = subprocess.run(
+                [pdftotext_path, file_path, "-"],
+                capture_output=True, timeout=timeout, text=True,
+                encoding="utf-8", errors="replace",
+                **kwargs,
+            )
+            if result.returncode != 0:
+                return ExtractedDocument(
+                    file_path=file_path,
+                    title=Path(file_path).stem,
+                    text="",
+                    metadata={"format": "pdf"},
+                    success=False,
+                    error=f"pdftotext failed: {result.stderr[:200]}"
+                )
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text=result.stdout,
+                metadata={"format": "pdf"},
+                success=True,
+                error=""
+            )
+        except subprocess.TimeoutExpired:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "pdf"},
+                success=False,
+                error=f"pdftotext timed out after {timeout}s"
+            )
+        except FileNotFoundError:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": "pdf"},
+                success=False,
+                error="pdftotext not found"
+            )
+
+
 class PDFExtractor(BaseExtractor):
-    """Extract text from PDF files using pypdf."""
+    """Extract text from PDF files using pdftotext."""
 
     @property
     def supported_extensions(self):
         return [".pdf"]
 
     def __init__(self):
-        self._pdf_available = True
-        try:
-            from pypdf import PdfReader
-        except ImportError:
-            self._pdf_available = False
-            logger.warning("pypdf not installed. PDF extraction disabled.")
+        self._safe_extractor = SafePDFExtractor()
+        self._pdf_available = self._safe_extractor._get_pdftotext_path() is not None
+        if not self._pdf_available:
+            logger.warning("pdftotext not found. Install poppler for PDF extraction.")
 
     def extract(self, file_path: str) -> ExtractedDocument:
-        """Extract text from PDF file."""
+        """Extract text from PDF file using pdftotext."""
         if not self._pdf_available:
             return ExtractedDocument(
                 file_path=file_path,
@@ -114,56 +232,10 @@ class PDFExtractor(BaseExtractor):
                 text="",
                 metadata={"format": "pdf"},
                 success=False,
-                error="pypdf not installed. Run: pip install pypdf",
+                error="pdftotext not found. Install poppler: https://github.com/oschwartz10612/poppler-windows",
             )
 
-        try:
-            from pypdf import PdfReader
-
-            reader = PdfReader(file_path)
-
-            # Extract metadata
-            metadata = {
-                "format": "pdf",
-                "page_count": len(reader.pages),
-            }
-
-            if reader.metadata:
-                if "/Title" in reader.metadata:
-                    metadata["title"] = reader.metadata["/Title"]
-                if "/Author" in reader.metadata:
-                    metadata["author"] = reader.metadata["/Author"]
-                if "/Producer" in reader.metadata:
-                    metadata["producer"] = reader.metadata["/Producer"]
-
-            # Extract text from all pages
-            text_parts = []
-            for i, page in enumerate(reader.pages):
-                try:
-                    page_text = page.extract_text()
-                    if page_text:
-                        text_parts.append(page_text)
-                except Exception as e:
-                    logger.warning(f"Failed to extract page {i}: {e}")
-
-            text = "\n\n".join(text_parts)
-
-            return ExtractedDocument(
-                file_path=file_path,
-                title=metadata.get("title", Path(file_path).stem),
-                text=text,
-                metadata=metadata,
-                success=True,
-            )
-        except Exception as e:
-            return ExtractedDocument(
-                file_path=file_path,
-                title=Path(file_path).stem,
-                text="",
-                metadata={"format": "pdf"},
-                success=False,
-                error=str(e),
-            )
+        return self._safe_extractor.extract_safe(file_path, timeout=30)
 
 
 class DOCXExtractor(BaseExtractor):
@@ -548,32 +620,42 @@ class DocumentExtractor:
             print(result.text)
     """
 
-    # All supported formats
-    SUPPORTED_FORMATS = {
-        ".pdf": PDFExtractor(),
-        ".docx": DOCXExtractor(),
-        ".docm": DOCXExtractor(),
-        ".epub": EPUBExtractor(),
-        ".odt": ODTExtractor(),
-        ".ods": ODTExtractor(),
-        ".odp": ODTExtractor(),
-        ".djvu": DjvuExtractor(),
-        ".djv": DjvuExtractor(),
-        ".txt": PlainTextExtractor(),
-        ".md": PlainTextExtractor(),
-        ".rst": PlainTextExtractor(),
-        ".html": HTMLExtractor(),
-        ".htm": HTMLExtractor(),
-        ".xhtml": HTMLExtractor(),
+    # All supported format classes (not instances — instantiated in __init__)
+    SUPPORTED_FORMAT_CLASSES = {
+        ".pdf": PDFExtractor,
+        ".docx": DOCXExtractor,
+        ".docm": DOCXExtractor,
+        ".epub": EPUBExtractor,
+        ".odt": ODTExtractor,
+        ".ods": ODTExtractor,
+        ".odp": ODTExtractor,
+        ".djvu": DjvuExtractor,
+        ".djv": DjvuExtractor,
+        ".txt": PlainTextExtractor,
+        ".md": PlainTextExtractor,
+        ".rst": PlainTextExtractor,
+        ".html": HTMLExtractor,
+        ".htm": HTMLExtractor,
+        ".xhtml": HTMLExtractor,
     }
 
     def __init__(self):
+        # Instantiate one extractor per class (shared across extensions of same type)
+        _instances: dict = {}
+        self.SUPPORTED_FORMATS: dict = {}
+        for ext, cls in self.SUPPORTED_FORMAT_CLASSES.items():
+            if cls not in _instances:
+                _instances[cls] = cls()
+            self.SUPPORTED_FORMATS[ext] = _instances[cls]
+
         self._extractors = {}
 
-        # Initialize all extractors
+        # Probe each extractor with os.devnull (cross-platform, works on Windows)
+        # to determine which ones are actually available.
+        probe_path = os.devnull  # '/dev/null' on Linux, 'nul' on Windows
         for ext, extractor in self.SUPPORTED_FORMATS.items():
             try:
-                test_result = extractor.extract("/dev/null")
+                test_result = extractor.extract(probe_path)
                 # If no "not installed" error, it's available
                 if "not installed" not in (test_result.error or ""):
                     self._extractors[ext] = extractor
@@ -587,9 +669,10 @@ class DocumentExtractor:
     def get_available_extractors(self) -> Dict[str, BaseExtractor]:
         """Get all extractors with their availability status."""
         result = {}
+        probe_path = os.devnull
         for ext, extractor in self.SUPPORTED_FORMATS.items():
             try:
-                test_result = extractor.extract("/dev/null")
+                test_result = extractor.extract(probe_path)
                 result[ext] = {
                     "available": test_result.success
                     or "not installed" not in (test_result.error or ""),

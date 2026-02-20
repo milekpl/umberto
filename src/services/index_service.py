@@ -6,44 +6,109 @@ Orchestrates:
 - Text chunking
 - GPU embedding generation
 - Qdrant vector storage (PERSISTENT)
-- Whoosh keyword indexing (DISK-BASED)
+- Tantivy full-text indexing (DISK-BASED)
 
 KEY PRINCIPLE: Index ONCE, search MANY times.
+
+Metadata:
+- Stores index metadata (model, dimensions, etc.) in sidecar JSON file
+- Allows index portability across different disk locations
 """
 
+import os
 import uuid
 import hashlib
 import time
+import json
+import traceback
 from pathlib import Path
 from typing import List, Dict, Optional, Any, Tuple
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor
 import logging
+from datetime import datetime
+
+try:
+    from PyQt6.QtCore import QSettings
+    HAS_QT = True
+except ImportError:
+    HAS_QT = False
+    QSettings = None
+
+# Import durable indexing models and services
+from src.models.checkpoint import (
+    CheckpointConfig, IndexingCheckpoint, IndexedDocumentInfo,
+    FailedDocumentInfo, IndexingStats, DurableIndexingResult
+)
+from src.models.errors import IndexingError, ErrorPhase, ErrorSeverity
+from src.services.checkpoint_manager import CheckpointManager
+from src.services.error_logger import ErrorLogger
+from src.services.sync_manager import SyncManager
 
 logger = logging.getLogger(__name__)
+
+# Metadata file name
+INDEX_METADATA_FILE = "index_metadata.json"
 
 
 @dataclass
 class IndexConfig:
     """Configuration for indexing."""
 
-    # Paths
+    # Paths (configurable)
     qdrant_path: str = "./data/qdrant"
     whoosh_path: str = "./data/whoosh"
+    collection_name: str = "umberto"
+
+    # Connection mode: "local", "docker", "cloud"
+    qdrant_connection_mode: str = "local"
+    qdrant_url: str = "http://localhost:6333"
+    qdrant_api_key: str = ""
 
     # Embedding
-    embedding_model: str = "BAAI/bge-m3"
+    # Use paraphrase-multilingual-MiniLM-L12-v2 (384d, fast on CPU, Polish support)
+    # For GPU users who want best quality, use: intfloat/multilingual-e5-large
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     embedding_device: str = "auto"  # "cuda", "cpu", "auto"
-    embedding_batch_size: int = 32
+    # Smaller batch size for memory-limited systems (dad's integrated Intel)
+    embedding_batch_size: int = 0  # 0 = auto-compute from GPU memory
+    # Skip embedding loading (for rebuild-keyword which doesn't need embeddings)
+    skip_embedding: bool = False
 
-    # Chunking
-    chunk_size: int = 512  # tokens
-    chunk_overlap: int = 50  # tokens
+    @staticmethod
+    def _normalize_device(device: str) -> str:
+        """Normalize device string to valid values."""
+        device_lower = device.lower()
+        if "cuda" in device_lower:
+            return "cuda:0"
+        elif device_lower == "cpu":
+            return "cpu"
+        else:
+            return "auto"
+
+    # Chunking - larger chunks = more efficient GPU batching
+    chunk_size: int = 1024  # tokens
+    chunk_overlap: int = 100  # tokens
 
     # Search
     semantic_weight: float = 0.7
     keyword_weight: float = 0.3
     top_k: int = 10
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Convert config to dictionary for JSON serialization."""
+        return {
+            "qdrant_path": self.qdrant_path,
+            "whoosh_path": self.whoosh_path,
+            "embedding_model": self.embedding_model,
+            "embedding_device": self.embedding_device,
+            "embedding_batch_size": self.embedding_batch_size,
+            "chunk_size": self.chunk_size,
+            "chunk_overlap": self.chunk_overlap,
+            "semantic_weight": self.semantic_weight,
+            "keyword_weight": self.keyword_weight,
+            "top_k": self.top_k,
+        }
 
 
 @dataclass
@@ -82,7 +147,7 @@ class IndexStats:
     total_documents: int = 0
     total_chunks: int = 0
     qdrant_points: int = 0
-    whoosh_docs: int = 0
+    unique_documents: int = 0  # Unique file count (not chunks)
     embedding_model: str = ""
     storage_bytes: int = 0
     indexing_time_ms: float = 0.0
@@ -143,6 +208,7 @@ class TextChunker:
 
         return [
             {
+                "uuid": str(uuid.uuid4()),
                 "doc_id": doc_id,
                 "chunk_id": f"{doc_id}_chunk_{i}",
                 "file_path": file_path,
@@ -159,17 +225,17 @@ class UnifiedIndexService:
     Unified indexing and search service.
 
     Orchestrates document extraction, embedding generation,
-    Qdrant storage, and Whoosh indexing.
+    Qdrant storage, and Tantivy full-text indexing.
     """
 
     def __init__(self, config: Optional[IndexConfig] = None):
         self.config = config or IndexConfig()
 
-        # Initialize components
+        # Initialize components (order matters: embedding first to get dimension)
+        self._init_embedding()
         self._init_qdrant()
         self._init_whoosh()
         self._init_extractor()
-        self._init_embedding()
 
         # Thread pool for parallel processing
         self._executor = ThreadPoolExecutor(max_workers=4)
@@ -178,28 +244,42 @@ class UnifiedIndexService:
         self._stats = IndexStats()
 
     def _init_qdrant(self) -> None:
-        """Initialize Qdrant manager."""
+        """Initialize Qdrant manager based on connection mode."""
         try:
             from .qdrant_manager import LocalQdrantManager
 
+            # Get embedding dimension (384 for MiniLM, 1024 for BGE-m3)
+            vector_size = getattr(self, "embedding_dim", 384)
+
             self.qdrant = LocalQdrantManager(
-                data_dir=self.config.qdrant_path, collection_name="umberto"
+                data_dir=self.config.qdrant_path,
+                collection_name=self.config.collection_name,
+                vector_size=vector_size,
+                connection_mode=self.config.qdrant_connection_mode,
+                server_url=self.config.qdrant_url,
+                api_key=self.config.qdrant_api_key,
             )
             self.qdrant.ensure_ready()
-            logger.info("Qdrant initialized")
+
+            mode = self.config.qdrant_connection_mode
+            if mode == "local":
+                logger.info(f"Qdrant initialized locally: {self.config.qdrant_path}")
+            else:
+                logger.info(f"Qdrant connected to {mode}: {self.config.qdrant_url}")
+
         except ImportError as e:
             logger.error(f"Qdrant not available: {e}")
             self.qdrant = None
 
     def _init_whoosh(self) -> None:
-        """Initialize Whoosh keyword search."""
+        """Initialize Tantivy keyword search."""
         try:
-            from .keyword_search import WhooshSearch
+            from .keyword_search import TantivySearch
 
-            self.whoosh = WhooshSearch(index_dir=self.config.whoosh_path)
-            logger.info("Whoosh initialized")
+            self.whoosh = TantivySearch(index_dir=self.config.whoosh_path)
+            logger.info("Tantivy initialized")
         except ImportError as e:
-            logger.error(f"Whoosh not available: {e}")
+            logger.error(f"Tantivy not available: {e}")
             self.whoosh = None
 
     def _init_extractor(self) -> None:
@@ -217,69 +297,227 @@ class UnifiedIndexService:
 
     def _init_embedding(self) -> None:
         """Initialize embedding service."""
+        # Skip embedding if configured to do so (for rebuild-keyword)
+        if self.config.skip_embedding:
+            logger.info("Skipping embedding model loading (skip_embedding=True)")
+            self.embedding_model = None
+            self.embedding_dim = 384  # Default dimension
+            return
+
         try:
-            from transformers import AutoTokenizer, AutoModel
             import torch
 
             self.embedding_device = self.config.embedding_device
-            if self.embedding_device == "auto":
+            if self.embedding_device in ("auto", "Auto"):
                 self.embedding_device = "cuda" if torch.cuda.is_available() else "cpu"
 
-            logger.info(f"Loading embedding model: {self.config.embedding_model}")
+            model_name = self.config.embedding_model
+            logger.info(f"Loading embedding model: {model_name}")
 
-            self.tokenizer = AutoTokenizer.from_pretrained(self.config.embedding_model)
-            self.embedding_model = AutoModel.from_pretrained(
-                self.config.embedding_model
+            # Use sentence-transformers for all models including Jina v3
+            from sentence_transformers import SentenceTransformer
+
+            self._use_sentence_transformers = True
+            self.embedding_model = SentenceTransformer(
+                model_name_or_path=model_name,
+                device=self.embedding_device,
             )
 
-            self.embedding_model.to(self.embedding_device)
-            self.embedding_model.eval()
+            # Get embedding dimension from model
+            self.embedding_dim = self.embedding_model.get_sentence_embedding_dimension()
+            if self.embedding_dim is None:
+                # Fallback for models that don't expose this
+                self.embedding_dim = 1024  # Default for Jina v3
 
-            # Get embedding dimension
-            self.embedding_dim = self.embedding_model.config.hidden_size
+            # Compute optimal batch size based on GPU memory
+            self._compute_optimal_batch_size()
 
             logger.info(
-                f"Embedding model loaded: {self.config.embedding_model} ({self.embedding_dim} dims)"
+                f"Embedding model loaded: {model_name} ({self.embedding_dim} dims), "
+                f"batch_size={self.config.embedding_batch_size}"
             )
-
         except Exception as e:
             logger.error(f"Embedding model init failed: {e}")
             self.embedding_model = None
 
+    def _compute_optimal_batch_size(self) -> None:
+        """Compute optimal batch size based on available GPU memory."""
+        import torch
+
+        # Only compute if batch size is set to auto (0)
+        if self.config.embedding_batch_size > 0:
+            return
+
+        if self.embedding_device.startswith("cuda") and torch.cuda.is_available():
+            try:
+                # Get GPU memory info
+                total_memory = torch.cuda.get_device_properties(0).total_memory
+                reserved = torch.cuda.memory_reserved(0)
+                available = total_memory - reserved
+
+                # Estimate model memory (rough approximation)
+                # MiniLM ~90MB, E5-Large ~420MB, BGE-M3 ~390MB
+                model_size_estimate_mb = 200  # Conservative estimate
+
+                # Use 50% of available memory for batches (conservative to avoid
+                # heap corruption from CUDA allocator overcommit on Windows)
+                available_for_batches = (available * 0.5) / (1024 * 1024)
+
+                # Each batch item uses roughly model_size_mb / 2 (activation memory)
+                memory_per_item = model_size_estimate_mb * 0.5
+
+                optimal_batch = int(available_for_batches / memory_per_item)
+                # Cap at 32 on CUDA: higher values risk STATUS_HEAP_CORRUPTION
+                # (0xC0000374) from cuDNN/cuBLAS native allocators on Windows.
+                optimal_batch = max(8, min(optimal_batch, 32))
+
+                logger.info(
+                    f"GPU memory: {available_for_batches:.0f}MB available, "
+                    f"computed optimal batch_size={optimal_batch}"
+                )
+
+                self.config.embedding_batch_size = optimal_batch
+            except Exception as e:
+                logger.warning(f"Could not compute optimal batch size: {e}")
+                self.config.embedding_batch_size = 16  # Safe default
+        else:
+            # CPU: use smaller batches
+            self.config.embedding_batch_size = 16
+
+    def _get_metadata_path(self) -> Path:
+        """Get path to index metadata file."""
+        return Path(self.config.qdrant_path) / INDEX_METADATA_FILE
+
+    def _save_metadata(self) -> bool:
+        """Save index metadata to sidecar JSON file."""
+        try:
+            metadata_path = self._get_metadata_path()
+            metadata_path.parent.mkdir(parents=True, exist_ok=True)
+
+            metadata = {
+                "version": "1.0",
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "embedding_model": self.config.embedding_model,
+                "embedding_dim": self.embedding_dim,
+                "chunk_size": self.config.chunk_size,
+                "chunk_overlap": self.config.chunk_overlap,
+                "qdrant_path": self.config.qdrant_path,
+                "whoosh_path": self.config.whoosh_path,
+            }
+
+            with open(metadata_path, 'w', encoding='utf-8') as f:
+                json.dump(metadata, f, indent=2, ensure_ascii=False)
+
+            logger.info(f"Saved index metadata to: {metadata_path}")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to save metadata: {e}")
+            return False
+
+    def _load_metadata(self) -> Optional[Dict]:
+        """Load index metadata from sidecar JSON file."""
+        try:
+            metadata_path = self._get_metadata_path()
+            if metadata_path.exists():
+                with open(metadata_path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            return None
+        except Exception as e:
+            logger.error(f"Failed to load metadata: {e}")
+            return None
+
+    def get_index_info(self) -> Dict[str, Any]:
+        """Get information about the current index."""
+        metadata = self._load_metadata()
+        stats = self.get_stats()
+
+        return {
+            "metadata": metadata,
+            "stats": {
+                "total_documents": stats.total_documents,
+                "total_chunks": stats.total_chunks,
+                "qdrant_points": stats.qdrant_points,
+                "storage_bytes": stats.storage_bytes,
+            },
+            "config": self.config.to_dict() if self.config else None,
+            "embedding_dim": getattr(self, 'embedding_dim', None),
+        }
+
     def _generate_embedding(self, texts: List[str]) -> List[List[float]]:
-        """Generate embeddings for texts using GPU."""
+        """Generate embeddings for texts.
+
+        Uses a CUDA OOM retry loop: if the batch causes an out-of-memory error
+        (which can escalate to native heap corruption on Windows), the batch size
+        is halved and the encode is retried until it succeeds or reaches size 1.
+        """
         if not self.embedding_model:
             raise RuntimeError("Embedding model not initialized")
 
-        import torch
         import numpy as np
 
-        device = self.embedding_device
         batch_size = self.config.embedding_batch_size
         all_embeddings = []
 
         for i in range(0, len(texts), batch_size):
             batch = texts[i : i + batch_size]
-
-            # Tokenize
-            inputs = self.tokenizer(
-                batch,
-                padding=True,
-                truncation=True,
-                max_length=512,
-                return_tensors="pt",
-            ).to(device)
-
-            # Generate embeddings
-            with torch.no_grad():
-                outputs = self.embedding_model(**inputs)
-                # Mean pooling
-                embeddings = outputs.last_hidden_state.mean(dim=1)
-                all_embeddings.append(embeddings.cpu().numpy())
+            embeddings = self._encode_with_oom_retry(batch, batch_size)
+            all_embeddings.append(embeddings)
 
         return (
             all_embeddings[0] if len(all_embeddings) == 1 else np.vstack(all_embeddings)
         )
+
+    def _encode_with_oom_retry(self, texts: List[str], batch_size: int):
+        """Encode texts with automatic batch-size halving on CUDA OOM."""
+        import numpy as np
+
+        current_batch_size = batch_size
+        while True:
+            try:
+                return self.embedding_model.encode(
+                    texts,
+                    batch_size=current_batch_size,
+                    normalize_embeddings=True,
+                    convert_to_numpy=True,
+                )
+            except RuntimeError as e:
+                err_str = str(e).lower()
+                if "out of memory" in err_str or "cuda" in err_str:
+                    # Free cached CUDA memory before retrying
+                    try:
+                        import torch
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+                    if current_batch_size <= 1:
+                        logger.error(
+                            "CUDA OOM even at batch_size=1; falling back to CPU encode"
+                        )
+                        # Last resort: move to CPU for this batch
+                        try:
+                            import torch
+                            original_device = self.embedding_device
+                            self.embedding_model.to("cpu")
+                            result = self.embedding_model.encode(
+                                texts,
+                                batch_size=1,
+                                normalize_embeddings=True,
+                                convert_to_numpy=True,
+                            )
+                            self.embedding_model.to(original_device)
+                            return result
+                        except Exception as cpu_e:
+                            raise RuntimeError(
+                                f"Embedding failed on both CUDA and CPU: {cpu_e}"
+                            ) from e
+                    new_size = max(1, current_batch_size // 2)
+                    logger.warning(
+                        f"CUDA OOM during encode (batch_size={current_batch_size}), "
+                        f"retrying with batch_size={new_size}"
+                    )
+                    current_batch_size = new_size
+                else:
+                    raise
 
     def index_document(
         self, file_path: str, title: Optional[str] = None
@@ -292,7 +530,7 @@ class UnifiedIndexService:
         2. Chunk text
         3. Generate embeddings (GPU)
         4. Store in Qdrant (vectors)
-        5. Index in Whoosh (keywords)
+        5. Index in Tantivy (keywords)
         """
         start_time = time.time()
 
@@ -308,6 +546,7 @@ class UnifiedIndexService:
             )
 
         # 1. Extract text
+        logger.debug(f"Processing file: {file_path}")
         extracted = self.extractor.extract(file_path)
         if not extracted.success:
             return IndexedDocument(
@@ -350,24 +589,30 @@ class UnifiedIndexService:
             texts = [c["text"] for c in chunks]
             embeddings = self._generate_embedding(texts)
 
-            # 5. Store in Qdrant
+            # 5. Store in Qdrant (without text - Tantivy handles full-text)
             if self.qdrant:
+                # Get file modification time
+                file_mtime = os.path.getmtime(file_path)
                 payloads = [
                     {
+                        "uuid": c["uuid"],
                         "doc_id": c["doc_id"],
                         "chunk_id": c["chunk_id"],
                         "file_path": c["file_path"],
                         "title": c["title"],
-                        "text": c["text"],
+                        "mtime": file_mtime,
                         "metadata": {**c["metadata"], **extracted.metadata},
                     }
                     for c in chunks
                 ]
                 self.qdrant.upsert_embeddings(embeddings.tolist(), payloads)
 
-            # 6. Index in Whoosh
+            # 6. Index in Tantivy
             if self.whoosh:
                 self.whoosh.add_documents(chunks)
+
+            # 7. Save metadata (first time or update)
+            self._save_metadata()
 
             # Update stats
             self._stats.total_documents += 1
@@ -399,7 +644,7 @@ class UnifiedIndexService:
         self, file_paths: List[str], progress_callback=None
     ) -> List[IndexedDocument]:
         """
-        Index multiple documents.
+        Index multiple documents with batching for GPU efficiency.
 
         Args:
             file_paths: List of file paths to index
@@ -408,23 +653,228 @@ class UnifiedIndexService:
         Returns:
             List of IndexedDocument results
         """
-        results = []
-        total = len(file_paths)
+        if not file_paths:
+            return []
 
-        for i, file_path in enumerate(file_paths):
-            result = self.index_document(file_path)
-            results.append(result)
-
+        # For single document, use existing method
+        if len(file_paths) == 1:
+            result = self.index_document(file_paths[0])
             if progress_callback:
-                progress_callback(i + 1, total)
+                progress_callback(1, 1)
+            return [result]
 
-            logger.info(f"Indexed {file_path}: {result.success}")
+        # Batched indexing for multiple documents
+        return self._index_documents_batched(file_paths, progress_callback)
 
-        self._stats.indexing_time_ms += sum(
-            r.processing_time_ms for r in results if r.success
-        )
+    def _index_documents_batched(
+        self, file_paths: List[str], progress_callback=None
+    ) -> List[IndexedDocument]:
+        """
+        Index multiple documents in batches for better GPU utilization.
 
-        return results
+        Flow:
+        1. Extract text from all documents
+        2. Chunk all documents
+        3. Generate embeddings for ALL chunks in one batch
+        4. Store in Qdrant/Tantivy
+        """
+        import numpy as np
+        import traceback
+
+        try:
+            results = []
+            total = len(file_paths)
+            start_time = time.time()
+
+            all_chunks = []
+            all_extracted = []
+            doc_results = {}
+
+            logger.info(f"Starting batch indexing of {total} documents")
+
+            # Step 1: Extract and chunk all documents
+            for i, file_path in enumerate(file_paths):
+                try:
+                    if not self.extractor:
+                        doc_results[file_path] = IndexedDocument(
+                            doc_id="",
+                            file_path=file_path,
+                            title=Path(file_path).stem,
+                            chunk_count=0,
+                            processing_time_ms=0,
+                            success=False,
+                            error="Extractor not initialized",
+                        )
+                        continue
+
+                    logger.debug(f"Processing file: {file_path}")
+                    extracted = self.extractor.extract(file_path)
+                    if not extracted.success:
+                        logger.warning(f"Failed to extract: {file_path} - {extracted.error}")
+                        doc_results[file_path] = IndexedDocument(
+                            doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
+                            file_path=file_path,
+                            title=Path(file_path).stem,
+                            chunk_count=0,
+                            processing_time_ms=0,
+                            success=False,
+                            error=extracted.error,
+                        )
+                        continue
+
+                    doc_id = f"doc_{hashlib.md5(file_path.encode()).hexdigest()[:12]}"
+
+                    chunker = TextChunker(
+                        chunk_size=self.config.chunk_size,
+                        chunk_overlap=self.config.chunk_overlap
+                    )
+                    chunks = chunker.chunk_with_metadata(
+                        text=extracted.text,
+                        doc_id=doc_id,
+                        file_path=file_path,
+                        title=extracted.title or Path(file_path).stem,
+                    )
+
+                    if not chunks:
+                        doc_results[file_path] = IndexedDocument(
+                            doc_id=doc_id,
+                            file_path=file_path,
+                            title=extracted.title or Path(file_path).stem,
+                            chunk_count=0,
+                            processing_time_ms=0,
+                            success=False,
+                            error="No content extracted",
+                        )
+                        continue
+
+                    all_chunks.extend(chunks)
+                    all_extracted.append((file_path, extracted, doc_id))
+
+                    doc_results[file_path] = IndexedDocument(
+                        doc_id=doc_id,
+                        file_path=file_path,
+                        title=extracted.title or Path(file_path).stem,
+                        chunk_count=len(chunks),
+                        processing_time_ms=0,
+                        success=True,
+                    )
+
+                except Exception as e:
+                    doc_results[file_path] = IndexedDocument(
+                        doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
+                        file_path=file_path,
+                        title=Path(file_path).stem,
+                        chunk_count=0,
+                        processing_time_ms=0,
+                        success=False,
+                        error=str(e),
+                    )
+
+                if progress_callback:
+                    progress_callback(i + 1, total)
+
+            if not all_chunks:
+                return [doc_results[f] for f in file_paths]
+
+            logger.info(f"Extracted {len(all_chunks)} chunks from {len(all_extracted)} documents")
+
+            # Step 2: Generate embeddings for ALL chunks in one batch
+            # Filter out chunks with empty or invalid text
+            valid_chunks = []
+            for c in all_chunks:
+                text = c.get("text")
+                if text and isinstance(text, str) and text.strip():
+                    valid_chunks.append(c)
+
+            if not valid_chunks:
+                logger.warning("No valid text chunks to index")
+                return []
+
+            texts = [c["text"] for c in valid_chunks]
+            logger.info(f"Processing {len(texts)} valid text chunks")
+
+            batch_size = self.config.embedding_batch_size
+            all_embeddings = []
+
+            for i in range(0, len(texts), batch_size):
+                batch = texts[i : i + batch_size]
+                # Use OOM-safe encode (halves batch on CUDA OOM)
+                embeddings = self._encode_with_oom_retry(batch, len(batch))
+                all_embeddings.append(embeddings)
+
+            embeddings_matrix = np.vstack(all_embeddings)
+            logger.info(f"Generated embeddings: {embeddings_matrix.shape}")
+
+            # Step 3: Store in Qdrant and Tantivy
+            if self.qdrant:
+                # Extract embeddings and payloads separately for upsert_embeddings
+                # Use valid_chunks since we filtered out invalid ones
+                # Qdrant only stores: uuid + metadata (no text - Tantivy handles full-text)
+                embeddings = [embeddings_matrix[idx].tolist() for idx in range(len(valid_chunks))]
+                payloads = []
+                extracted_metadata = all_extracted[0][1].metadata if all_extracted else {}
+                for idx, chunk in enumerate(valid_chunks):
+                    payloads.append({
+                        "uuid": chunk["uuid"],
+                        "doc_id": chunk["doc_id"],
+                        "chunk_id": chunk["chunk_id"],
+                        "file_path": chunk["file_path"],
+                        "title": chunk["title"],
+                        "metadata": {**chunk.get("metadata", {}), **extracted_metadata},
+                    })
+
+                logger.info(f"Storing {len(embeddings)} embeddings to Qdrant...")
+                self.qdrant.upsert_embeddings(embeddings, payloads)
+                logger.info(f"Stored {len(embeddings)} points in Qdrant")
+
+            if self.whoosh:
+                # Tantivy stores full text + uuid for keyword search
+                whoosh_docs = [
+                    {
+                        "uuid": chunk["uuid"],
+                        "doc_id": chunk["doc_id"],
+                        "chunk_id": chunk["chunk_id"],
+                        "file_path": chunk["file_path"],
+                        "title": chunk["title"],
+                        "text": chunk["text"],
+                        "metadata": chunk.get("metadata", {}),
+                    }
+                    for chunk in valid_chunks
+                ]
+                self.whoosh.add_documents(whoosh_docs)
+                logger.info(f"Indexed {len(whoosh_docs)} documents in Tantivy")
+
+            # Calculate processing times proportionally
+            total_time_ms = (time.time() - start_time) * 1000
+            for file_path, extracted, doc_id in all_extracted:
+                if file_path in doc_results and doc_results[file_path].success:
+                    chunk_count = len([c for c in valid_chunks if c["doc_id"] == doc_id])
+                    doc_results[file_path] = IndexedDocument(
+                        doc_id=doc_id,
+                        file_path=file_path,
+                        title=extracted.title or Path(file_path).stem,
+                        chunk_count=chunk_count,
+                        processing_time_ms=total_time_ms,
+                        success=True,
+                    )
+
+            logger.info(f"Batch indexing complete: {total} docs, {len(valid_chunks)} chunks in {total_time_ms/1000:.1f}s")
+
+            return [doc_results[f] for f in file_paths]
+
+        except Exception as e:
+            logger.error(f"Batched indexing failed: {e}\n{traceback.format_exc()}")
+            # Fall back to individual indexing
+            results = []
+            for i, file_path in enumerate(file_paths):
+                try:
+                    result = self.index_document(file_path)
+                    results.append(result)
+                    if progress_callback:
+                        progress_callback(i + 1, total)
+                except Exception as e2:
+                    logger.error(f"Error indexing {file_path}: {e2}")
+            return results
 
     def search(self, query: str, top_k: Optional[int] = None) -> List[SearchResult]:
         """
@@ -433,11 +883,11 @@ class UnifiedIndexService:
         Flow:
         1. Generate query embedding
         2. Search Qdrant (semantic)
-        3. Search Whoosh (keyword)
+        3. Search Tantivy (keyword) - supports phrase search with "quotes"
         4. Fuse results with weighted scoring
 
         Args:
-            query: Search query
+            query: Search query (use "quoted phrases" for exact phrase matching)
             top_k: Maximum results (default from config)
 
         Returns:
@@ -461,10 +911,12 @@ class UnifiedIndexService:
             except Exception as e:
                 logger.error(f"Semantic search failed: {e}")
 
-        # 3. Keyword search (Whoosh)
+        # 3. Keyword search (Tantivy)
         keyword_results = []
         if self.whoosh:
             try:
+                # Extract phrases for boosting (quoted strings)
+                phrases = self._extract_phrases(query)
                 keyword_results = self.whoosh.search(query_str=query, limit=top_k * 2)
             except Exception as e:
                 logger.error(f"Keyword search failed: {e}")
@@ -473,6 +925,30 @@ class UnifiedIndexService:
         results = self._fuse_results(semantic_results, keyword_results, top_k)
 
         return results
+
+    def _extract_phrases(self, query: str) -> List[str]:
+        """Extract quoted phrases from query for phrase boosting."""
+        import re
+        # Match quoted strings
+        quotes = re.findall(r'"([^"]+)"', query)
+        return quotes
+
+    def close(self) -> None:
+        """Close all services properly to ensure data persistence and release lock."""
+        if self.qdrant:
+            self.qdrant.close()
+        if self.whoosh:
+            if hasattr(self.whoosh, 'close'):
+                self.whoosh.close()
+
+        # Delete lock file to allow clean restart
+        lock_path = Path(self.config.qdrant_path) / ".lock"
+        if lock_path.exists():
+            try:
+                lock_path.unlink()
+                logger.info("Released Qdrant lock file")
+            except Exception as e:
+                logger.warning(f"Could not delete lock file: {e}")
 
     def _fuse_results(
         self, semantic: List, keyword: List, top_k: int
@@ -560,7 +1036,7 @@ class UnifiedIndexService:
                 self.whoosh.delete_by_doc_id(doc_id)
                 deleted = True
             except Exception as e:
-                logger.error(f"Whoosh delete failed: {e}")
+                logger.error(f"Tantivy delete failed: {e}")
 
         if deleted:
             self._stats.total_documents = max(0, self._stats.total_documents - 1)
@@ -569,6 +1045,7 @@ class UnifiedIndexService:
 
     def get_stats(self) -> IndexStats:
         """Get index statistics."""
+        # Get Qdrant points count
         if self.qdrant:
             try:
                 info = self.qdrant.get_collection_info()
@@ -576,19 +1053,237 @@ class UnifiedIndexService:
             except:
                 pass
 
-        if self.whoosh:
-            try:
-                stats = self.whoosh.get_stats()
-                self._stats.whoosh_docs = stats.get("document_count", 0)
-            except:
-                pass
+        # Get exact unique document count by scrolling Qdrant
+        # Same approach as list_indexed_documents() which works in PyQt6
+        try:
+            unique_doc_ids = {}
+            offset = None
+            while True:
+                result = self.qdrant.client.scroll(
+                    collection_name=self.config.collection_name,
+                    limit=10000,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False
+                )
+                points = result[0]
+                offset = result[1] if len(result) > 1 else None
+
+                for p in points:
+                    payload = p.payload or {}
+                    doc_id = payload.get("doc_id", "")
+                    if doc_id and doc_id not in unique_doc_ids:
+                        unique_doc_ids[doc_id] = payload.get("file_path", "")
+
+                if offset is None:
+                    break
+
+            self._stats.unique_documents = len(unique_doc_ids)
+        except Exception as e:
+            logger.debug(f"Could not get unique doc count: {e}")
+            if self._stats.qdrant_points > 0:
+                self._stats.unique_documents = max(1, self._stats.qdrant_points // 50)
+
+        # Compute total_documents from unique_documents
+        if self._stats.total_documents == 0:
+            if self._stats.unique_documents > 0:
+                self._stats.total_documents = self._stats.unique_documents
+            elif self._stats.qdrant_points > 0:
+                # Fallback: estimate from Qdrant points
+                self._stats.total_documents = max(1, self._stats.qdrant_points // 50)
 
         self._stats.embedding_model = self.config.embedding_model
 
         return self._stats
 
+    def list_indexed_documents(self) -> List[Tuple[str, str, int, float]]:
+        """
+        List all indexed documents.
+
+        Returns:
+            List of (file_path, title, chunk_count, mtime) tuples
+        """
+        from collections import defaultdict
+
+        doc_chunks = defaultdict(int)
+        doc_info = {}  # doc_id -> (file_path, title, mtime)
+
+        # Query all payloads from Qdrant to get unique documents
+        if self.qdrant:
+            try:
+                logger.info("Scanning Qdrant for indexed documents...")
+
+                # Get all points with payloads
+                scroll_result = self.qdrant.client.scroll(
+                    collection_name=self.config.collection_name,
+                    limit=10000,
+                    with_payload=True
+                )
+
+                points = list(scroll_result[0])
+                logger.info(f"Retrieved {len(points)} points from Qdrant")
+
+                for point in points:
+                    payload = point.payload or {}
+                    doc_id = payload.get("doc_id", "")
+                    if doc_id:
+                        doc_chunks[doc_id] += 1
+                        # Store file_path/title/mtime info
+                        if doc_id not in doc_info:
+                            doc_info[doc_id] = (
+                                payload.get("file_path", ""),
+                                payload.get("title", doc_id),
+                                payload.get("mtime", 0.0)
+                            )
+
+                # Handle pagination if more points exist
+                offset = scroll_result[1]
+                while offset is not None:
+                    scroll_result = self.qdrant.client.scroll(
+                        collection_name=self.config.collection_name,
+                        limit=10000,
+                        with_payload=True,
+                        offset=offset
+                    )
+                    points = list(scroll_result[0])
+                    for point in points:
+                        payload = point.payload or {}
+                        doc_id = payload.get("doc_id", "")
+                        if doc_id:
+                            doc_chunks[doc_id] += 1
+                            if doc_id not in doc_info:
+                                doc_info[doc_id] = (
+                                    payload.get("file_path", ""),
+                                    payload.get("title", doc_id),
+                                    payload.get("mtime", 0.0)
+                                )
+                    offset = scroll_result[1]
+
+                logger.info(f"Found {len(doc_chunks)} unique documents")
+
+            except Exception as e:
+                import traceback
+                logger.warning(f"Could not list Qdrant documents: {e}\n{traceback.format_exc()}")
+
+        # If no Qdrant, try Tantivy
+        if not doc_chunks and self.whoosh:
+            try:
+                # Tantivy doesn't easily give doc_ids, skip for now
+                logger.info("No Qdrant data, skipping Tantivy document listing")
+            except Exception as e:
+                logger.warning(f"Could not list Tantivy documents: {e}")
+
+        # Return list of (file_path, title, chunk_count, mtime)
+        result = []
+        for doc_id, chunk_count in doc_chunks.items():
+            file_path, title, mtime = doc_info.get(doc_id, ("", doc_id, 0.0))
+            result.append((file_path, title, chunk_count, mtime))
+
+        return result
+
+    def rebuild_keyword_index(self) -> int:
+        """
+        Rebuild keyword search index (Tantivy) from existing Qdrant data.
+
+        This method queries all documents from Qdrant and populates the Tantivy
+        keyword index with doc_id, title, file_path, and text. It does NOT
+        re-compute embeddings - it only rebuilds the keyword index.
+
+        Use case: User has documents already embedded in Qdrant but wants to
+        add/enable keyword search without re-embedding everything.
+
+        Returns:
+            Number of documents/chunks indexed in Tantivy
+        """
+        if not self.qdrant:
+            logger.warning("Qdrant not available, cannot rebuild keyword index")
+            return 0
+
+        if not self.whoosh:
+            logger.warning("Tantivy/Tantivy not available, cannot rebuild keyword index")
+            return 0
+
+        try:
+            logger.info("Starting keyword index rebuild from Qdrant data...")
+
+            # Clear existing Tantivy index first
+            self.whoosh.clear()
+            logger.info("Cleared existing Tantivy index")
+
+            # Query all points from Qdrant with payloads
+            logger.info(f"Querying Qdrant collection: {self.config.collection_name}")
+            all_chunks = []
+            offset = None
+
+            while True:
+                scroll_result = self.qdrant.client.scroll(
+                    collection_name=self.config.collection_name,
+                    limit=10000,
+                    with_payload=True,
+                    offset=offset
+                )
+
+                points = list(scroll_result[0])
+                logger.info(f"Got {len(points)} points from Qdrant")
+                if not points:
+                    break
+
+                for point in points:
+                    payload = point.payload or {}
+
+                    # Generate UUID if not present (migration)
+                    chunk_uuid = payload.get("uuid")
+                    if not chunk_uuid:
+                        chunk_uuid = str(uuid.uuid4())
+
+                    # Extract required fields for Tantivy
+                    chunk_data = {
+                        "uuid": chunk_uuid,
+                        "doc_id": payload.get("doc_id", ""),
+                        "chunk_id": payload.get("chunk_id", ""),
+                        "file_path": payload.get("file_path", ""),
+                        "title": payload.get("title", ""),
+                        "text": payload.get("text", ""),
+                        "metadata": payload.get("metadata", {}),
+                    }
+
+                    # Only add if we have text (required for Tantivy)
+                    if chunk_data["text"] and chunk_data["doc_id"]:
+                        all_chunks.append(chunk_data)
+
+                offset = scroll_result[1]
+                if offset is None:
+                    break
+
+            if not all_chunks:
+                logger.warning("No chunks found in Qdrant to index")
+                return 0
+
+            logger.info(f"Retrieved {len(all_chunks)} chunks from Qdrant")
+
+            # Add chunks to Tantivy in batches
+            batch_size = 10000
+            total_indexed = 0
+
+            for i in range(0, len(all_chunks), batch_size):
+                batch = all_chunks[i:i + batch_size]
+                batch_num = i // batch_size + 1
+                total_batches = (len(all_chunks) + batch_size - 1) // batch_size
+
+                logger.info(f"Adding batch {batch_num}/{total_batches} ({len(batch)} chunks)...")
+                indexed = self.whoosh.add_documents(batch)
+                total_indexed += indexed
+
+            logger.info(f"Rebuilt keyword index with {total_indexed} documents")
+            return total_indexed
+
+        except Exception as e:
+            import traceback
+            logger.error(f"Failed to rebuild keyword index: {e}\n{traceback.format_exc()}")
+            return 0
+
     def clear(self) -> bool:
-        """Clear all indexes."""
+        """Clear all indexes and metadata."""
         success = True
 
         if self.qdrant:
@@ -598,6 +1293,15 @@ class UnifiedIndexService:
         if self.whoosh:
             if not self.whoosh.clear():
                 success = False
+
+        # Delete metadata file
+        metadata_path = self._get_metadata_path()
+        if metadata_path.exists():
+            try:
+                metadata_path.unlink()
+                logger.info(f"Deleted metadata file: {metadata_path}")
+            except Exception as e:
+                logger.warning(f"Failed to delete metadata file: {e}")
 
         self._stats = IndexStats()
 
@@ -625,14 +1329,350 @@ class UnifiedIndexService:
             },
         }
 
+    # ==================== Durable Indexing Methods ====================
+
+    def save_checkpoint(self, checkpoint: IndexingCheckpoint) -> bool:
+        """Save current indexing state to checkpoint."""
+        if not hasattr(self, '_checkpoint_manager'):
+            self._checkpoint_manager = CheckpointManager(
+                checkpoint_dir=f"{self.config.qdrant_path}/.checkpoints"
+            )
+        return self._checkpoint_manager.save_checkpoint(checkpoint)
+
+    def load_checkpoint(self) -> Optional[IndexingCheckpoint]:
+        """Load existing checkpoint if available."""
+        if not hasattr(self, '_checkpoint_manager'):
+            self._checkpoint_manager = CheckpointManager(
+                checkpoint_dir=f"{self.config.qdrant_path}/.checkpoints"
+            )
+        return self._checkpoint_manager.load_checkpoint()
+
+    def clear_checkpoints(self) -> bool:
+        """Delete all checkpoints to start fresh."""
+        if not hasattr(self, '_checkpoint_manager'):
+            self._checkpoint_manager = CheckpointManager(
+                checkpoint_dir=f"{self.config.qdrant_path}/.checkpoints"
+            )
+        return self._checkpoint_manager.clear_checkpoints()
+
+    def get_index_health(self) -> dict:
+        """Get comprehensive index health status."""
+        if not hasattr(self, '_sync_manager'):
+            self._sync_manager = SyncManager(
+                qdrant_manager=self.qdrant,
+                whoosh_search=self.whoosh
+            )
+        return self._sync_manager.get_health_status()
+
+    def sync_whoosh(self) -> dict:
+        """Sync Tantivy to match Qdrant state."""
+        if not hasattr(self, '_sync_manager'):
+            self._sync_manager = SyncManager(
+                qdrant_manager=self.qdrant,
+                whoosh_search=self.whoosh
+            )
+        return self._sync_manager.sync_whoosh()
+
+    def _process_single_document(self, file_path: str) -> IndexedDocument:
+        """Process a single document for indexing.
+
+        This is a helper method used by index_documents_durable.
+        """
+        return self.index_document(file_path)
+
+    def index_documents_durable(
+        self,
+        file_paths: List[str],
+        checkpoint_config: Optional[CheckpointConfig] = None,
+        progress_callback=None,
+        error_callback=None
+    ) -> DurableIndexingResult:
+        """
+        Index documents with checkpointing for durability.
+
+        Commits after N documents or N seconds, logs all errors,
+        and allows resume from checkpoint.
+
+        Args:
+            file_paths: List of file paths to index
+            checkpoint_config: Checkpoint configuration (uses defaults if None)
+            progress_callback: Optional callback(processed, total, current_file)
+            error_callback: Optional callback(error: IndexingError)
+
+        Returns:
+            DurableIndexingResult with stats
+        """
+        import uuid
+
+        config = checkpoint_config or CheckpointConfig()
+        start_time = time.time()
+
+        # Initialize error logger
+        error_logger = ErrorLogger(
+            log_dir=config.error_log_path,
+            run_id=str(uuid.uuid4())[:8]
+        )
+
+        # Try to load checkpoint for resume
+        checkpoint = self.load_checkpoint()
+        start_index = 0
+
+        if checkpoint and checkpoint.status == "in_progress":
+            # Resume from checkpoint
+            logger.info(f"Resuming from checkpoint: {checkpoint.run_id}")
+            start_index = checkpoint.current_file_index
+            files_to_index = checkpoint.files_to_index
+        else:
+            # Start fresh
+            files_to_index = file_paths
+            checkpoint = IndexingCheckpoint(
+                run_id=str(uuid.uuid4()),
+                config_snapshot=config,
+                status="in_progress",
+                files_to_index=file_paths,
+                started_at=datetime.now().isoformat(),
+                last_updated_at=datetime.now().isoformat(),
+                last_checkpoint_at=datetime.now().isoformat(),
+                stats=IndexingStats()
+            )
+
+        # Track timing for time-based checkpointing
+        last_checkpoint_time = time.time()
+        docs_since_checkpoint = 0
+
+        # Process files
+        for i in range(start_index, len(files_to_index)):
+            file_path = files_to_index[i]
+
+            try:
+                # Process document (use existing index logic)
+                result = self._process_single_document(file_path)
+
+                if result.success:
+                    checkpoint.stats.successful_files += 1
+                    checkpoint.indexed_documents.append(IndexedDocumentInfo(
+                        doc_id=result.doc_id,
+                        file_path=file_path,
+                        title=result.title,
+                        chunk_count=result.chunk_count,
+                        indexed_at=datetime.now().isoformat(),
+                        qdrant_point_ids=[]
+                    ))
+                else:
+                    checkpoint.stats.failed_files += 1
+                    checkpoint.failed_documents.append(FailedDocumentInfo(
+                        file_path=file_path,
+                        error_type="indexing",
+                        error_message=result.error or "Unknown error",
+                        error_traceback="",
+                        attempted_at=datetime.now().isoformat()
+                    ))
+
+                checkpoint.stats.processed_files += 1
+                checkpoint.stats.last_file_processed = file_path
+
+            except Exception as e:
+                # Log ALL exceptions (not just crashes)
+                error = error_logger.log_exception(
+                    phase="indexing",
+                    file_path=file_path,
+                    exception=e,
+                    severity="error",
+                    recoverable=True,
+                    suggested_action="skip"
+                )
+                if error_callback:
+                    error_callback(error)
+
+                checkpoint.stats.failed_files += 1
+                checkpoint.failed_documents.append(FailedDocumentInfo(
+                    file_path=file_path,
+                    error_type="exception",
+                    error_message=str(e),
+                    error_traceback=traceback.format_exc(),
+                    attempted_at=datetime.now().isoformat()
+                ))
+
+            docs_since_checkpoint += 1
+            checkpoint.current_file_index = i + 1
+            checkpoint.last_updated_at = datetime.now().isoformat()
+
+            # Progress callback
+            if progress_callback:
+                progress_callback(i + 1, len(files_to_index), file_path)
+
+            # Checkpoint triggers (either docs OR time)
+            should_checkpoint = False
+            if docs_since_checkpoint >= config.commit_every_documents:
+                should_checkpoint = True
+            if time.time() - last_checkpoint_time >= config.commit_every_seconds:
+                should_checkpoint = True
+
+            if should_checkpoint:
+                checkpoint.last_checkpoint_at = datetime.now().isoformat()
+                self.save_checkpoint(checkpoint)
+                logger.info(f"Checkpoint saved at {i + 1}/{len(files_to_index)} files")
+                last_checkpoint_time = time.time()
+                docs_since_checkpoint = 0
+
+        # Final checkpoint
+        checkpoint.status = "completed"
+        checkpoint.last_checkpoint_at = datetime.now().isoformat()
+        self.save_checkpoint(checkpoint)
+
+        # Merge all deferred Tantivy segments now that indexing is complete.
+        # Disabled optimize due to stack overflow risk with large indices.
+        # Users can manually optimize via CLI if needed.
+        # if self.whoosh and hasattr(self.whoosh, '_whoosh'):
+        #     try:
+        #         logger.info("Optimizing Tantivy index (merging deferred segments)...")
+        #         self.whoosh._whoosh.optimize()
+        #         logger.info("Tantivy index optimized")
+        #     except Exception as opt_e:
+        #         logger.warning(f"Tantivy optimize failed (non-fatal): {opt_e}")
+        # elif self.whoosh and hasattr(self.whoosh, 'optimize'):
+        #     try:
+        #         logger.info("Optimizing Tantivy index (merging deferred segments)...")
+        #         self.whoosh.optimize()
+        #         logger.info("Tantivy index optimized")
+        #     except Exception as opt_e:
+        #         logger.warning(f"Tantivy optimize failed (non-fatal): {opt_e}")
+
+        # Sync Tantivy if configured
+        if config.sync_whoosh:
+            logger.info("Syncing Tantivy index...")
+            self.sync_whoosh()
+
+        # Save error log
+        error_log_path = error_logger.save_error_log()
+        logger.info(f"Error log saved to: {error_log_path}")
+
+        duration = time.time() - start_time
+
+        return DurableIndexingResult(
+            success=checkpoint.stats.failed_files == 0,
+            total_files=len(files_to_index),
+            successful_files=checkpoint.stats.successful_files,
+            failed_files=checkpoint.stats.failed_files,
+            total_chunks=checkpoint.stats.total_chunks,
+            errors=error_logger.get_errors(),
+            duration_seconds=duration
+        )
+
 
 # Global instance
 _index_service: Optional[UnifiedIndexService] = None
 
 
-def get_index_service(config: Optional[IndexConfig] = None) -> UnifiedIndexService:
-    """Get global index service instance."""
+def _load_config_from_settings() -> Optional[IndexConfig]:
+    """Load config from QSettings if available."""
+    if not HAS_QT or QSettings is None:
+        return None
+
+    try:
+        settings = QSettings("umberto_settings.ini", QSettings.Format.IniFormat)
+
+        # Check if settings file exists and has values
+        if settings.status() != QSettings.Status.NoError:
+            return None
+
+        # Only create config if settings exist
+        if not settings.contains("embedding_model"):
+            return None
+
+        config = IndexConfig()
+        config.qdrant_path = settings.value("qdrant_path", "./data/qdrant", type=str)
+        config.whoosh_path = settings.value("whoosh_path", "./data/whoosh", type=str)
+        # Connection settings
+        config.qdrant_connection_mode = settings.value("qdrant_connection_mode", "local", type=str)
+        config.qdrant_url = settings.value("qdrant_url", "http://localhost:6333", type=str)
+        config.qdrant_api_key = settings.value("qdrant_api_key", "", type=str)
+        config.collection_name = settings.value("qdrant_collection", "umberto", type=str) or "umberto"
+        # Embedding settings
+        config.embedding_model = settings.value("embedding_model", config.embedding_model, type=str)
+        # Convert device string to proper value
+        device_raw = settings.value("device", "auto", type=str)
+        config.embedding_device = IndexConfig._normalize_device(device_raw)
+        config.embedding_batch_size = settings.value("batch_size", 0, type=int)
+        config.chunk_size = settings.value("chunk_size", 1024, type=int)
+        config.chunk_overlap = settings.value("chunk_overlap", 100, type=int)
+        config.top_k = settings.value("max_results", 10, type=int)
+        # Slider saves 0-100, need to convert to 0.0-1.0
+        config.semantic_weight = settings.value("semantic_weight", 70, type=int) / 100.0
+
+        return config
+    except Exception as e:
+        logger.warning(f"Failed to load settings: {e}")
+        return None
+
+
+def _derive_collection_paths(base_qdrant_path: str, base_whoosh_path: str, collection_name: str) -> tuple:
+    """Derive collection-specific storage paths.
+
+    Args:
+        base_qdrant_path: Base Qdrant path (e.g., "./data/qdrant")
+        base_whoosh_path: Base Tantivy path (e.g., "./data/whoosh")
+        collection_name: Collection name (e.g., "zotero")
+
+    Returns:
+        Tuple of (qdrant_path, whoosh_path) for the collection
+    """
+    from pathlib import Path
+    import re
+
+    # Sanitize collection name for use in paths
+    sanitized = re.sub(r'[^a-zA-Z0-9_]', '_', collection_name)
+    sanitized = re.sub(r'_+', '_', sanitized).strip('_').lower()
+    if not sanitized or sanitized == 'default':
+        # Default collection uses base paths
+        return base_qdrant_path, base_whoosh_path
+
+    # Derive collection-specific subdirectories
+    qdrant_path = str(Path(base_qdrant_path) / sanitized)
+    whoosh_path = str(Path(base_whoosh_path) / sanitized)
+
+    return qdrant_path, whoosh_path
+
+
+def get_index_service(config: Optional[IndexConfig] = None, collection_name: Optional[str] = None) -> UnifiedIndexService:
+    """Get global index service instance.
+
+    Args:
+        config: Optional IndexConfig. If not provided, loads from settings.
+        collection_name: Optional collection name. If provided, updates config to use this collection
+                         and derives collection-specific storage paths.
+    """
     global _index_service
+
+    # If collection_name is provided, update config with collection-specific paths
+    if collection_name is not None:
+        if config is None:
+            config = _load_config_from_settings()
+
+        # Derive collection-specific paths
+        qdrant_path, whoosh_path = _derive_collection_paths(
+            config.qdrant_path,
+            config.whoosh_path,
+            collection_name
+        )
+        config.qdrant_path = qdrant_path
+        config.whoosh_path = whoosh_path
+        config.collection_name = collection_name
+
+        # Force reset to create new service with new collection paths
+        reset_index_service()
+
     if _index_service is None:
+        # Load config from settings if not provided
+        if config is None:
+            config = _load_config_from_settings()
         _index_service = UnifiedIndexService(config)
     return _index_service
+
+
+def reset_index_service() -> None:
+    """Reset global index service (for testing or restart)."""
+    global _index_service
+    if _index_service is not None:
+        _index_service.close()
+    _index_service = None

@@ -179,3 +179,14 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+#Oh-my-claudecode
+.omc/
+
+#Data folders
+
+data/
+/.history
+/.claude
+/.zencoder
+/.qodo

@@ -14,12 +14,14 @@ from .qdrant_manager import (
     get_qdrant_manager,
 )
 
-# Keyword Search (Whoosh/Lucene)
+# Full-text Search (Tantivy)
 from .keyword_search import (
-    WhooshSearch,
-    WhooshResult,
-    HybridLuceneWhoosh,
+    TantivySearch,
+    TantivyResult,
+    LuceneSearch,  # Backward compatibility alias
+    LuceneResult,  # Backward compatibility alias
     get_keyword_search,
+    reset_keyword_search,
 )
 
 # Document Extraction
@@ -47,6 +49,12 @@ from .index_service import (
     get_index_service,
 )
 
+# Sync Manager
+from .sync_manager import (
+    SyncManager,
+    get_sync_manager,
+)
+
 __all__ = [
     # Qdrant
     "QdrantConfig",
@@ -55,11 +63,13 @@ __all__ = [
     "EmbeddingPoint",
     "SearchResult",
     "get_qdrant_manager",
-    # Keyword Search
-    "WhooshSearch",
-    "WhooshResult",
-    "HybridLuceneWhoosh",
+    # Full-text Search (Tantivy)
+    "TantivySearch",
+    "TantivyResult",
+    "LuceneSearch",  # Backward compatibility
+    "LuceneResult",  # Backward compatibility
     "get_keyword_search",
+    "reset_keyword_search",
     # Document Extraction
     "DocumentExtractor",
     "ExtractedDocument",
@@ -79,4 +89,7 @@ __all__ = [
     "TextChunker",
     "UnifiedIndexService",
     "get_index_service",
+    # Sync Manager
+    "SyncManager",
+    "get_sync_manager",
 ]

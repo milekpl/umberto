@@ -1,0 +1,54 @@
+# Docker Compose configuration for Umberto
+# Run with: docker-compose up -d
+
+services:
+  # Qdrant Vector Database
+  qdrant:
+    image: qdrant/qdrant:v1.16.3
+    container_name: umberto-qdrant
+    ports:
+      - "6333:6333"   # REST API
+      - "6334:6334"   # gRPC API
+    volumes:
+      - qdrant_data:/qdrant/storage
+    environment:
+      # Qdrant configuration
+      - QDRANT__SERVICE__API_GRPC_PORT=6334
+      - QDRANT__SERVICE__HTTP_PORT=6333
+      # Performance tuning for 10K documents (~2M vectors)
+      - QDRANT__STORAGE__ PERFORMANCE_MAX_SNAPSHOT=3
+      - QDRANT__STORAGE__ PERFORMANCE_SNAPSHOT_RATE=1000
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:6333/dashboard"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  # Optional: Web API for browser access
+  # umberto-web:
+  #   build: ./web_api
+  #   container_name: umberto-web
+  #   ports:
+  #     - "8000:8000"
+  #   environment:
+  #     - QDRANT_URL=http://qdrant:6333
+  #     - WHOOSH_PATH=/data/whoosh
+  #     - EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+  #   volumes:
+  #     - ./data:/data
+  #   depends_on:
+  #     qdrant:
+  #       condition: service_healthy
+  #   restart: unless-stopped
+
+volumes:
+  qdrant_data:
+    driver: local
+
+# Networks for inter-container communication
+networks:
+  default:
+    name: umberto-network
+    driver: bridge
