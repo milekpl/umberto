@@ -37,7 +37,6 @@ sentence-transformers>=2.2.0
 # === Development & Testing ===
 pytest>=7.4.0
 pytest-cov>=4.1.0
-pytest-qt>=4.2.0
 pytest-xvfb>=1.0.0  # Virtual framebuffer for headless testing
 black>=23.0.0
 ruff>=0.1.0

@@ -69,17 +69,20 @@ class TantivySearch:
         try:
             import tantivy
 
-            # Build schema
+            # Build schema with chunk_id as unique key for deduplication
             schema_builder = tantivy.SchemaBuilder()
             schema_builder.add_text_field("uuid", stored=True)
             schema_builder.add_text_field("doc_id", stored=True)
-            schema_builder.add_text_field("chunk_id", stored=True)
+            schema_builder.add_text_field("chunk_id", stored=True)  # Used as unique key
             schema_builder.add_text_field("file_path", stored=True)
             schema_builder.add_text_field("title", stored=True)
             schema_builder.add_text_field("text", stored=True)
             schema_builder.add_text_field("metadata", stored=True)
 
             self._schema = schema_builder.build()
+
+            # Use chunk_id as unique key for upsert behavior
+            self._unique_key = "chunk_id"
 
             # Create or open index
             try:
@@ -152,6 +155,7 @@ class TantivySearch:
     def add_documents(self, docs: List[Dict[str, Any]], optimize_after: bool = False) -> int:
         """
         Add multiple documents (batched for efficiency).
+        Uses upsert behavior - deletes existing docs with same chunk_id before adding.
 
         Args:
             docs: List of document dictionaries
@@ -164,6 +168,13 @@ class TantivySearch:
             return 0
 
         try:
+            # First, delete existing documents with same chunk_id to avoid duplicates
+            chunk_ids = [doc.get("chunk_id", "") for doc in docs if doc.get("chunk_id")]
+            if chunk_ids:
+                deleted = self._delete_by_chunks(chunk_ids)
+                if deleted > 0:
+                    logger.info(f"Deleted {deleted} duplicate docs from Tantivy before re-indexing")
+
             with self._index.writer() as writer:
                 added = 0
                 for doc in docs:
@@ -286,14 +297,31 @@ class TantivySearch:
         """
         try:
             with self._index.writer() as writer:
-                # Delete by doc_id term
-                deleted = writer.delete_documents_by_term(self._tantivy.Query.term_query(self._schema, "doc_id", doc_id))
-                self._index.reload()
-                return deleted
+                deleted = writer.delete_documents_by_term("doc_id", doc_id)
+            self._index.reload()
+            return deleted
 
         except Exception as e:
             logger.error(f"Delete failed: {e}")
             return 0
+
+    def _delete_by_chunks(self, chunk_ids: List[str]) -> int:
+        """Delete specific chunks by chunk_id (for deduplication)."""
+        try:
+            total_deleted = 0
+            with self._index.writer() as writer:
+                for chunk_id in chunk_ids:
+                    deleted = writer.delete_documents_by_term("chunk_id", chunk_id)
+                    total_deleted += deleted
+            self._index.reload()
+            return total_deleted
+        except Exception as e:
+            logger.error(f"Chunk delete failed: {e}")
+            return 0
+
+    def delete_by_chunk_id(self, chunk_id: str) -> int:
+        """Delete a single chunk by chunk_id. Alias for compatibility."""
+        return self._delete_by_chunks([chunk_id])
 
     def optimize(self) -> None:
         """Optimize index for better search performance."""

@@ -80,17 +80,13 @@ def cmd_index(args) -> int:
         files = get_supported_files(args.input_dir)
         total_files = len(files)
 
-        # Handle --new-only: filter out already-indexed files
+        # Handle --new-only: filter out already-indexed files (fast - from metadata, no Qdrant scroll)
         if hasattr(args, 'new_only') and args.new_only:
-            print("[{}] Scanning existing index for already-indexed files...".format(
+            print("[{}] Checking for already-indexed files...".format(
                 datetime.now().strftime("%H:%M:%S")
             ))
-            indexed_docs = index_service.list_indexed_documents()
-            # Build set of indexed file paths (using file_path from Qdrant)
-            indexed_paths = set()
-            for file_path, title, chunk_count, mtime in indexed_docs:
-                if file_path:
-                    indexed_paths.add(file_path)
+            # Use fast metadata-based lookup instead of scrolling Qdrant
+            indexed_paths = index_service._get_indexed_files()
 
             # Filter to only new files
             original_count = len(files)
@@ -406,6 +402,54 @@ def cmd_rebuild_keyword(args) -> int:
         return 1
 
 
+def cmd_deduplicate(args) -> int:
+    """Remove duplicate chunks by file_path."""
+    import logging
+    logger = logging.getLogger(__name__)
+
+    from src.services.index_service import UnifiedIndexService, IndexConfig
+    from datetime import datetime
+
+    try:
+        collection_name = getattr(args, 'collection', 'umberto')
+        use_docker = getattr(args, 'docker', True)
+
+        config = IndexConfig()
+        config.collection_name = collection_name
+        config.qdrant_connection_mode = "docker" if use_docker else "local"
+
+        print("[{}] Connecting to collection: {}".format(
+            datetime.now().strftime("%H:%M:%S"),
+            collection_name
+        ))
+
+        index_service = UnifiedIndexService(config)
+
+        print("[{}] Scanning for duplicates...".format(
+            datetime.now().strftime("%H:%M:%S")
+        ))
+
+        result = index_service.deduplicate_by_filepath()
+
+        print("\n[{}] DEDUPLICATION COMPLETE".format(datetime.now().strftime("%H:%M:%S")))
+        print("  Files processed:    {:,}".format(result.get("files_processed", 0)))
+        print("  Qdrant points deleted:  {:,}".format(result.get("qdrant_deleted", 0)))
+        print("  Tantivy docs deleted:   {:,}".format(result.get("tantivy_deleted", 0)))
+
+        if result.get("errors"):
+            print("\n  Errors:")
+            for err in result["errors"]:
+                print("    - {}".format(err))
+
+        index_service.close()
+        return 0
+
+    except Exception as e:
+        logger.exception("Deduplication failed")
+        print("\n[ERROR] Deduplication failed: {}".format(str(e)))
+        return 1
+
+
 def create_parser() -> argparse.ArgumentParser:
     """Create the argument parser with subcommands."""
     parser = argparse.ArgumentParser(
@@ -539,6 +583,27 @@ def create_parser() -> argparse.ArgumentParser:
         help='Enable verbose logging'
     )
 
+    # Deduplicate command
+    dedup_parser = subparsers.add_parser('deduplicate', help='Remove duplicate chunks by file_path (keeps latest)')
+    dedup_parser.add_argument(
+        '--collection',
+        type=str,
+        default='umberto',
+        help='Collection name (default: umberto)'
+    )
+    dedup_parser.add_argument(
+        '--docker',
+        action='store_true',
+        default=True,
+        help='Connect to Qdrant in Docker (default: True)'
+    )
+    dedup_parser.add_argument(
+        '--local',
+        action='store_false',
+        dest='docker',
+        help='Use local file storage instead of Docker'
+    )
+
     return parser
 
 
@@ -560,6 +625,8 @@ def cli():
         return cmd_checkpoint(args)
     elif args.command == 'rebuild-keyword':
         return cmd_rebuild_keyword(args)
+    elif args.command == 'deduplicate':
+        return cmd_deduplicate(args)
     else:
         parser.print_help()
         return 1

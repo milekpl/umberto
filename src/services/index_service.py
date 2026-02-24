@@ -28,6 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 import logging
 from datetime import datetime
 
+# Optional: PyQt6 for settings (Streamlit doesn't use this)
 try:
     from PyQt6.QtCore import QSettings
     HAS_QT = True
@@ -231,8 +232,12 @@ class UnifiedIndexService:
     def __init__(self, config: Optional[IndexConfig] = None):
         self.config = config or IndexConfig()
 
-        # Initialize components (order matters: embedding first to get dimension)
-        self._init_embedding()
+        # Lazy-load embedding model only when needed (for search/indexing)
+        self.embedding_model = None
+        self.embedding_dim = 384  # Default, will be updated when model loads
+        self._embedding_initialized = False
+
+        # Initialize other components (embedding is lazy)
         self._init_qdrant()
         self._init_whoosh()
         self._init_extractor()
@@ -296,12 +301,21 @@ class UnifiedIndexService:
             self.extractor = None
 
     def _init_embedding(self) -> None:
-        """Initialize embedding service."""
+        """Initialize embedding service (lazy - only loads when needed)."""
         # Skip embedding if configured to do so (for rebuild-keyword)
         if self.config.skip_embedding:
             logger.info("Skipping embedding model loading (skip_embedding=True)")
             self.embedding_model = None
             self.embedding_dim = 384  # Default dimension
+            self._embedding_initialized = True
+            return
+
+        # Don't load immediately - just mark as not initialized
+        self._embedding_initialized = False
+
+    def _ensure_embedding_loaded(self) -> None:
+        """Lazily load embedding model when first needed."""
+        if self._embedding_initialized:
             return
 
         try:
@@ -332,6 +346,8 @@ class UnifiedIndexService:
             # Compute optimal batch size based on GPU memory
             self._compute_optimal_batch_size()
 
+            self._embedding_initialized = True
+
             logger.info(
                 f"Embedding model loaded: {model_name} ({self.embedding_dim} dims), "
                 f"batch_size={self.config.embedding_batch_size}"
@@ -339,6 +355,7 @@ class UnifiedIndexService:
         except Exception as e:
             logger.error(f"Embedding model init failed: {e}")
             self.embedding_model = None
+            self._embedding_initialized = True  # Don't retry
 
     def _compute_optimal_batch_size(self) -> None:
         """Compute optimal batch size based on available GPU memory."""
@@ -388,7 +405,7 @@ class UnifiedIndexService:
         """Get path to index metadata file."""
         return Path(self.config.qdrant_path) / INDEX_METADATA_FILE
 
-    def _save_metadata(self) -> bool:
+    def _save_metadata(self, indexed_files: Optional[set] = None) -> bool:
         """Save index metadata to sidecar JSON file."""
         try:
             metadata_path = self._get_metadata_path()
@@ -405,10 +422,14 @@ class UnifiedIndexService:
                 "whoosh_path": self.config.whoosh_path,
             }
 
+            # Include indexed files tracking if provided
+            if indexed_files is not None:
+                metadata["indexed_files"] = sorted(list(indexed_files))
+
             with open(metadata_path, 'w', encoding='utf-8') as f:
                 json.dump(metadata, f, indent=2, ensure_ascii=False)
 
-            logger.info(f"Saved index metadata to: {metadata_path}")
+            logger.debug(f"Saved index metadata to: {metadata_path}")
             return True
         except Exception as e:
             logger.error(f"Failed to save metadata: {e}")
@@ -425,6 +446,27 @@ class UnifiedIndexService:
         except Exception as e:
             logger.error(f"Failed to load metadata: {e}")
             return None
+
+    def _get_indexed_files(self) -> set:
+        """Get set of indexed file paths from metadata (no Qdrant scroll needed)."""
+        metadata = self._load_metadata()
+        if metadata and "indexed_files" in metadata:
+            return set(metadata["indexed_files"])
+        return set()
+
+    def get_indexed_files_fast(self) -> List[Tuple[str, str, int, float]]:
+        """
+        Get indexed files from metadata (FAST - no Qdrant scroll).
+        Returns list of (file_path, title, chunk_count, mtime) tuples.
+        Note: chunk_count and mtime may be approximate since we don't track them in metadata.
+        """
+        indexed_files = self._get_indexed_files()
+        results = []
+        for file_path in sorted(indexed_files):
+            title = os.path.splitext(os.path.basename(file_path))[0]
+            # Return placeholder values for chunk_count and mtime
+            results.append((file_path, title, 0, 0.0))
+        return results
 
     def get_index_info(self) -> Dict[str, Any]:
         """Get information about the current index."""
@@ -450,6 +492,9 @@ class UnifiedIndexService:
         (which can escalate to native heap corruption on Windows), the batch size
         is halved and the encode is retried until it succeeds or reaches size 1.
         """
+        # Lazy load embedding model on first use
+        self._ensure_embedding_loaded()
+
         if not self.embedding_model:
             raise RuntimeError("Embedding model not initialized")
 
@@ -605,14 +650,18 @@ class UnifiedIndexService:
                     }
                     for c in chunks
                 ]
-                self.qdrant.upsert_embeddings(embeddings.tolist(), payloads)
+                # Use chunk_id as point_id for deduplication (upsert updates existing points)
+                point_ids = [c["chunk_id"] for c in chunks]
+                self.qdrant.upsert_embeddings(embeddings.tolist(), payloads, point_ids=point_ids)
 
             # 6. Index in Tantivy
             if self.whoosh:
                 self.whoosh.add_documents(chunks)
 
-            # 7. Save metadata (first time or update)
-            self._save_metadata()
+            # 7. Track indexed file and save metadata
+            indexed_files = self._get_indexed_files()
+            indexed_files.add(file_path)
+            self._save_metadata(indexed_files)
 
             # Update stats
             self._stats.total_documents += 1
@@ -824,7 +873,9 @@ class UnifiedIndexService:
                     })
 
                 logger.info(f"Storing {len(embeddings)} embeddings to Qdrant...")
-                self.qdrant.upsert_embeddings(embeddings, payloads)
+                # Use chunk_id as point_id for deduplication (upsert updates existing points)
+                point_ids = [c["chunk_id"] for c in valid_chunks]
+                self.qdrant.upsert_embeddings(embeddings, payloads, point_ids=point_ids)
                 logger.info(f"Stored {len(embeddings)} points in Qdrant")
 
             if self.whoosh:
@@ -843,6 +894,13 @@ class UnifiedIndexService:
                 ]
                 self.whoosh.add_documents(whoosh_docs)
                 logger.info(f"Indexed {len(whoosh_docs)} documents in Tantivy")
+
+            # Track indexed files (for fast --new-only filtering without Qdrant scroll)
+            indexed_files = self._get_indexed_files()
+            for file_path, extracted, doc_id in all_extracted:
+                if file_path in doc_results and doc_results[file_path].success:
+                    indexed_files.add(file_path)
+            self._save_metadata(indexed_files)
 
             # Calculate processing times proportionally
             total_time_ms = (time.time() - start_time) * 1000
@@ -1054,7 +1112,7 @@ class UnifiedIndexService:
                 pass
 
         # Get exact unique document count by scrolling Qdrant
-        # Same approach as list_indexed_documents() which works in PyQt6
+        # Same approach as list_indexed_documents()
         try:
             unique_doc_ids = {}
             offset = None
@@ -1307,6 +1365,114 @@ class UnifiedIndexService:
 
         return success
 
+    def deduplicate_by_filepath(self) -> Dict[str, Any]:
+        """
+        Remove duplicate chunks from Qdrant and Tantivy, keeping only one set per file_path.
+        Uses file_path + chunk_id to identify unique chunks; for each (file_path, chunk_id)
+        pair that has multiple points, the one with the highest mtime is kept.
+        """
+        result = {"qdrant_deleted": 0, "tantivy_deleted": 0, "files_processed": 0, "errors": []}
+
+        if not self.qdrant:
+            result["errors"].append("Qdrant not available")
+            return result
+
+        try:
+            # Collect ALL candidates per (file_path, chunk_id): (point_id, mtime)
+            chunk_candidates = {}  # (file_path, chunk_id) -> [(point_id, mtime)]
+
+            logger.info("Scanning for duplicates...")
+            offset = None
+            while True:
+                scroll_result = self.qdrant.client.scroll(
+                    collection_name=self.config.collection_name,
+                    limit=1000,
+                    offset=offset,
+                    with_payload=True,
+                    with_vectors=False
+                )
+                points = scroll_result[0]
+                if not points:
+                    break
+
+                for point in points:
+                    payload = point.payload or {}
+                    file_path = payload.get("file_path", "")
+                    chunk_id = payload.get("chunk_id", "")
+                    mtime = payload.get("mtime", 0)
+
+                    if not file_path or not chunk_id:
+                        continue
+
+                    key = (file_path, chunk_id)
+                    if key not in chunk_candidates:
+                        chunk_candidates[key] = []
+                    chunk_candidates[key].append((point.id, mtime))
+
+                offset = scroll_result[1]
+                if offset is None:
+                    break
+
+            # Determine what to delete: for each key with >1 candidate,
+            # keep the highest-mtime point_id and delete the rest.
+            point_ids_to_delete = []   # Qdrant UUIDs
+            chunk_ids_to_delete = []   # Tantivy chunk_id strings
+            files_with_dupes = set()
+
+            for (file_path, chunk_id), candidates in chunk_candidates.items():
+                if len(candidates) > 1:
+                    candidates.sort(key=lambda x: x[1], reverse=True)  # highest mtime first
+                    for point_id, _ in candidates[1:]:
+                        point_ids_to_delete.append(point_id)
+                        chunk_ids_to_delete.append(chunk_id)
+                    files_with_dupes.add(file_path)
+
+            result["files_processed"] = len(files_with_dupes)
+
+            # Delete duplicate points from Qdrant in one batch call
+            if point_ids_to_delete:
+                from qdrant_client.models import PointIdsList
+                logger.info(f"Deleting {len(point_ids_to_delete)} duplicate points from Qdrant...")
+                try:
+                    self.qdrant.client.delete(
+                        collection_name=self.config.collection_name,
+                        points_selector=PointIdsList(points=point_ids_to_delete)
+                    )
+                    result["qdrant_deleted"] = len(point_ids_to_delete)
+                except Exception as e:
+                    logger.error(f"Batch delete failed, trying individual deletes: {e}")
+                    for point_id in point_ids_to_delete:
+                        try:
+                            self.qdrant.client.delete(
+                                collection_name=self.config.collection_name,
+                                points_selector=PointIdsList(points=[point_id])
+                            )
+                            result["qdrant_deleted"] += 1
+                        except Exception as ex:
+                            logger.warning(f"Failed to delete point {point_id}: {ex}")
+
+            # Delete duplicate chunks from Tantivy in one batch call
+            if self.whoosh and chunk_ids_to_delete:
+                logger.info(f"Removing {len(chunk_ids_to_delete)} duplicate docs from Tantivy...")
+                try:
+                    result["tantivy_deleted"] = self.whoosh._delete_by_chunks(chunk_ids_to_delete)
+                except Exception as e:
+                    logger.warning(f"Tantivy deduplication failed: {e}")
+                    result["errors"].append(f"Tantivy: {e}")
+
+            # Only update metadata when no errors occurred
+            if not result["errors"]:
+                all_files = set(fp for (fp, _) in chunk_candidates)
+                self._save_metadata(all_files)
+
+            logger.info(f"Deduplication complete: {result}")
+
+        except Exception as e:
+            result["errors"].append(str(e))
+            logger.error(f"Deduplication failed: {e}")
+
+        return result
+
     def health_check(self) -> Dict[str, Any]:
         """Check health of all components."""
         return {
@@ -1450,6 +1616,12 @@ class UnifiedIndexService:
 
                 if result.success:
                     checkpoint.stats.successful_files += 1
+
+                    # Track indexed file for fast --new-only filtering
+                    indexed_files = self._get_indexed_files()
+                    indexed_files.add(file_path)
+                    self._save_metadata(indexed_files)
+
                     checkpoint.indexed_documents.append(IndexedDocumentInfo(
                         doc_id=result.doc_id,
                         file_path=file_path,

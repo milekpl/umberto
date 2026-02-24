@@ -212,6 +212,7 @@ class QdrantManager:
         embeddings: List[List[float]],
         payloads: List[Dict[str, Any]],
         batch_size: int = 64,
+        point_ids: Optional[List[str]] = None,
     ) -> Tuple[int, int]:
         """
         Upsert embeddings with payloads to Qdrant.
@@ -220,6 +221,8 @@ class QdrantManager:
             embeddings: List of embedding vectors
             payloads: List of metadata payloads (aligned with embeddings)
             batch_size: Batch size for efficient insertion
+            point_ids: Optional list of point IDs (use chunk_id for deduplication).
+                       If None, generates random UUIDs (creates duplicates on re-index).
 
         Returns:
             Tuple of (point_count, time_ms)
@@ -234,6 +237,12 @@ class QdrantManager:
                 f"Embeddings ({len(embeddings)}) and payloads ({len(payloads)}) must have same length"
             )
 
+        # Use provided point_ids or generate new ones
+        if point_ids is None:
+            point_ids = [self._next_point_id() for _ in embeddings]
+        elif len(point_ids) != len(embeddings):
+            raise ValueError(f"point_ids ({len(point_ids)}) must match embeddings ({len(embeddings)})")
+
         start_time = time.time()
         total_points = 0
 
@@ -241,12 +250,11 @@ class QdrantManager:
         for i in range(0, len(embeddings), batch_size):
             batch_embeddings = embeddings[i : i + batch_size]
             batch_payloads = payloads[i : i + batch_size]
+            batch_ids = point_ids[i : i + batch_size]
 
             points = []
-            for emb, payload in zip(batch_embeddings, batch_payloads):
-                point_id = self._next_point_id()
-
-                # Ensure payload has required fields
+            for emb, payload, point_id in zip(batch_embeddings, batch_payloads, batch_ids):
+                # Use deterministic point_id (allows upsert to update existing points)
                 payload["point_id"] = point_id
 
                 points.append(PointStruct(id=point_id, vector=emb, payload=payload))
