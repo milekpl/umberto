@@ -99,15 +99,21 @@ class TextExtractor:
 
     def _extract_pdf(self, file_path: str) -> str:
         """Extract text from PDF files."""
-        import pypdf
+        try:
+            from pdf_oxide import PdfDocument
+        except ImportError as exc:
+            raise ImportError(
+                "pdf_oxide not installed. Run: pip install pdf_oxide"
+            ) from exc
 
-        text = []
-        with open(file_path, "rb") as f:
-            reader = pypdf.PdfReader(f)
-            for page in reader.pages:
-                text.append(page.extract_text())
+        doc = PdfDocument(file_path)
+        pages = []
+        for i in range(doc.page_count()):
+            page_text = doc.extract_text(i)
+            if page_text:
+                pages.append(page_text)
 
-        return "\n\n".join(filter(None, text))
+        return "\n\n".join(pages)
 
     def _extract_docx(self, file_path: str) -> str:
         """Extract text from DOCX files."""
