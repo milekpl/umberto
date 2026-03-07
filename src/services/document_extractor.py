@@ -138,7 +138,6 @@ class PDFExtractor(BaseExtractor):
                 text=text,
                 metadata={"format": "pdf", "page_count": page_count},
                 success=True,
-                error="",
             )
         except Exception as e:
             return ExtractedDocument(
