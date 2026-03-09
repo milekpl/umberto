@@ -5,10 +5,67 @@ Tests device management, memory monitoring, model loading,
 document processing, and search services.
 """
 
+import importlib.util
 import pytest
 import tempfile
 import os
+import zlib
 from pathlib import Path
+
+
+def _load_document_processor(module_alias: str = "_dp"):
+    """Load document_processor directly, bypassing src/core/__init__.py.
+
+    This avoids the transitive torch import that would otherwise prevent
+    TextExtractor tests from running without a GPU/torch installation.
+    """
+    spec = importlib.util.spec_from_file_location(
+        module_alias,
+        Path(__file__).parent.parent / "src" / "core" / "document_processor.py",
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _create_minimal_pdf(text: str) -> bytes:
+    """Build a minimal valid single-page PDF containing *text* as selectable text."""
+    stream_content = f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode()
+    compressed = zlib.compress(stream_content)
+    stream_len = len(compressed)
+
+    objects = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]"
+        b" /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+        b"4 0 obj\n<< /Length "
+        + str(stream_len).encode()
+        + b" /Filter /FlateDecode >>\nstream\n"
+        + compressed
+        + b"\nendstream\nendobj\n",
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+
+    header = b"%PDF-1.4\n"
+    body = b"".join(objects)
+    xref_pos = len(header) + len(body)
+
+    pos = len(header)
+    offsets = []
+    for obj in objects:
+        offsets.append(pos)
+        pos += len(obj)
+
+    xref = b"xref\n0 6\n0000000000 65535 f \n"
+    for off in offsets:
+        xref += f"{off:010d} 00000 n \n".encode()
+    trailer = (
+        b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n"
+        + str(xref_pos).encode()
+        + b"\n%%EOF\n"
+    )
+    return header + body + xref + trailer
 
 
 class TestDeviceManager:
@@ -190,6 +247,48 @@ class TestDocumentProcessor:
         # Check supported formats (check keys)
         for fmt in [".txt", ".pdf", ".docx", ".epub"]:
             assert fmt in TextExtractor.SUPPORTED_FORMATS
+
+    def test_text_extractor_pdf_registered_with_pdf_oxide(self):
+        """Test that PDF extractor is registered when pdf_oxide is available."""
+        import sys
+        from unittest.mock import MagicMock, patch
+
+        mod = _load_document_processor("_dp_pdf_avail")
+        with patch.dict(sys.modules, {"pdf_oxide": MagicMock()}):
+            extractor = mod.TextExtractor()
+            assert "pdf" in extractor.extractors, (
+                "pdf extractor should be registered when pdf_oxide is available"
+            )
+
+    def test_text_extractor_pdf_not_registered_without_pdf_oxide(self):
+        """Test that PDF extractor is not registered when pdf_oxide is absent."""
+        import sys
+        from unittest.mock import patch
+
+        mod = _load_document_processor("_dp_pdf_missing")
+        with patch.dict(sys.modules, {"pdf_oxide": None}):
+            extractor = mod.TextExtractor()
+            assert "pdf" not in extractor.extractors, (
+                "pdf extractor should not be registered when pdf_oxide is missing"
+            )
+
+    def test_text_extractor_pdf_extraction(self):
+        """Test that _extract_pdf returns the text embedded in a real PDF."""
+        mod = _load_document_processor("_dp_pdf_extract")
+        extractor = mod.TextExtractor()
+        if "pdf" not in extractor.extractors:
+            pytest.skip("pdf_oxide not available")
+
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+            f.write(_create_minimal_pdf("Hello PDF"))
+            pdf_path = f.name
+
+        try:
+            text = extractor.extract(pdf_path)
+            assert isinstance(text, str)
+            assert "Hello PDF" in text
+        finally:
+            os.unlink(pdf_path)
 
     def test_document_chunker(self):
         """Test document chunking."""
