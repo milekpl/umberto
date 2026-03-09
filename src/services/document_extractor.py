@@ -1,8 +1,8 @@
 """
-Document Extractor - Pure Python Document Parsing
+Document Extractor - No-Binary Document Parsing
 
-Extracts text from various document formats using pure Python libraries.
-No external services required (Tika-free).
+Extracts text from various document formats with no external services
+or binary tools required for most formats.
 
 Supported formats:
 - PDF: pdf_oxide (Rust-based, no external tools required)

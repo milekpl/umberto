@@ -62,11 +62,11 @@ class TextExtractor:
 
         # PDF extraction
         try:
-            import pypdf
+            import pdf_oxide  # noqa: F401
 
             self.extractors["pdf"] = self._extract_pdf
         except ImportError:
-            logger.warning("pypdf not available for PDF extraction")
+            logger.warning("pdf_oxide not available for PDF extraction")
 
         # DOCX extraction
         try:
