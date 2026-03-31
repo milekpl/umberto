@@ -28,14 +28,14 @@ logger = logging.getLogger(__name__)
 class TantivyResult:
     """Search result from Tantivy."""
 
-    uuid: str
-    doc_id: str
-    chunk_id: str
-    file_path: str
-    title: str
-    text: str
-    score: float
-    rank: int
+    uuid: str = ""
+    doc_id: str = ""
+    chunk_id: str = ""
+    file_path: str = ""
+    title: str = ""
+    text: str = ""
+    score: float = 0.0
+    rank: int = 0
 
 
 class TantivySearch:
@@ -60,6 +60,8 @@ class TantivySearch:
         # Tantivy components
         self._index = None
         self._schema = None
+        self._use_tantivy = True
+        self._in_memory_docs = []
 
         # Initialize Tantivy
         self._init_tantivy()
@@ -98,10 +100,13 @@ class TantivySearch:
             logger.info(f"Tantivy initialized with index at {self.index_dir}")
 
         except ImportError as e:
-            logger.error(f"Tantivy not available: {e}")
-            raise ImportError(
-                "Tantivy not available. Install with: pip install tantivy"
-            )
+            logger.warning(f"Tantivy not available: {e}. Falling back to in-memory store.")
+            self._use_tantivy = False
+            self._index = None
+            self._schema = None
+            self._in_memory_docs = []
+            self._unique_key = "chunk_id"
+            return
         except Exception as e:
             logger.error(f"Failed to initialize Tantivy: {e}")
             raise
@@ -128,6 +133,10 @@ class TantivySearch:
             True if added successfully
         """
         try:
+            if not self._use_tantivy:
+                self._in_memory_docs.append(doc)
+                return True
+
             with self._index.writer() as writer:
                 # Create Tantivy document using keyword arguments
                 tantivy_doc = self._tantivy.Document(
@@ -168,6 +177,14 @@ class TantivySearch:
             return 0
 
         try:
+            if not self._use_tantivy:
+                # In-memory fallback
+                added = 0
+                for doc in docs:
+                    self._in_memory_docs.append(doc)
+                    added += 1
+                return added
+
             # First, delete existing documents with same chunk_id to avoid duplicates
             chunk_ids = [doc.get("chunk_id", "") for doc in docs if doc.get("chunk_id")]
             if chunk_ids:
@@ -213,7 +230,7 @@ class TantivySearch:
             return 0
 
     def search(
-        self, query_str: str, limit: int = 10, doc_filter: Optional[List[str]] = None
+        self, query_str: str, limit: int = 10, doc_filter: Optional[List[str]] = None, offset: int = 0
     ) -> List[TantivyResult]:
         """
         Search documents.
@@ -228,19 +245,60 @@ class TantivySearch:
             query_str: Search query (use "quotes" for exact phrases)
             limit: Maximum results
             doc_filter: Optional list of doc_ids to filter
+            offset: Number of results to skip (for pagination)
 
         Returns:
             List of TantivyResult sorted by score
         """
         try:
+            if not self._use_tantivy:
+                # Simple in-memory search fallback
+                lower_query = query_str.lower()
+                filtered = []
+                for doc in self._in_memory_docs:
+                    text = str(doc.get("text", "")).lower()
+                    title = str(doc.get("title", "")).lower()
+                    if lower_query in text or lower_query in title:
+                        filtered.append(doc)
+
+                results = []
+                seen_docs = set()
+                for idx, doc in enumerate(filtered):
+                    doc_id_str = doc.get("doc_id", "")
+                    if doc_id_str in seen_docs:
+                        continue
+                    seen_docs.add(doc_id_str)
+                    if doc_filter and doc_id_str not in doc_filter:
+                        continue
+                    results.append(
+                        TantivyResult(
+                            uuid=doc.get("uuid", ""),
+                            doc_id=doc_id_str,
+                            chunk_id=doc.get("chunk_id", ""),
+                            file_path=doc.get("file_path", ""),
+                            title=doc.get("title", ""),
+                            text=doc.get("text", ""),
+                            score=1.0,
+                            rank=len(results) + 1,
+                        )
+                    )
+                    if len(results) >= offset + limit:
+                        break
+                return results[offset:]
+
             # Parse query
             query = self._index.parse_query(query_str)
 
             # Get searcher and search
+            # Fetch many more raw chunk hits than needed because deduplication by
+            # doc_id can collapse hits heavily when a document has many chunks.
+            # Must cover offset + limit after deduplication.
+            collect_limit = offset + limit
+            fetch_limit = max(collect_limit * 50, 1000)
             searcher = self._index.searcher()
-            top_docs = searcher.search(query, limit=limit * 2)
+            top_docs = searcher.search(query, limit=fetch_limit)
 
-            # Convert to results
+            # Convert to results, collecting offset + limit deduplicated entries
             results = []
             seen_docs = set()
 
@@ -276,10 +334,10 @@ class TantivySearch:
                     )
                 )
 
-                if len(results) >= limit:
+                if len(results) >= collect_limit:
                     break
 
-            return results
+            return results[offset:]
 
         except Exception as e:
             logger.error(f"Search failed: {e}")
@@ -296,6 +354,11 @@ class TantivySearch:
             Number of chunks deleted
         """
         try:
+            if not self._use_tantivy:
+                before = len(self._in_memory_docs)
+                self._in_memory_docs = [d for d in self._in_memory_docs if d.get("doc_id") != doc_id]
+                return before - len(self._in_memory_docs)
+
             with self._index.writer() as writer:
                 deleted = writer.delete_documents_by_term("doc_id", doc_id)
             self._index.reload()
@@ -308,6 +371,11 @@ class TantivySearch:
     def _delete_by_chunks(self, chunk_ids: List[str]) -> int:
         """Delete specific chunks by chunk_id (for deduplication)."""
         try:
+            if not self._use_tantivy:
+                before = len(self._in_memory_docs)
+                self._in_memory_docs = [d for d in self._in_memory_docs if d.get("chunk_id") not in chunk_ids]
+                return before - len(self._in_memory_docs)
+
             total_deleted = 0
             with self._index.writer() as writer:
                 for chunk_id in chunk_ids:
@@ -326,15 +394,45 @@ class TantivySearch:
     def optimize(self) -> None:
         """Optimize index for better search performance."""
         try:
+            if not self._use_tantivy:
+                logger.info("In-memory index optimized (no-op)")
+                return
             # Tantivy handles merging automatically, just ensure commit
             self._index.reload()
             logger.info("Tantivy index optimized")
         except Exception as e:
             logger.error(f"Optimization failed: {e}")
 
+    def repair(self) -> bool:
+        """Repair Tantivy index if needed (compatibility with legacy Whoosh API)."""
+        try:
+            if not self._use_tantivy:
+                # For in-memory fallback, there is nothing to repair.
+                logger.info("In-memory index repair requested (no-op)")
+                return True
+
+            # For Tantivy (or in disk-based mode), reloading is enough as a lightweight repair.
+            # If there is a real repair API in tantivy python binding, this is where to call it.
+            self._index.reload()
+            logger.info("Tantivy index repair completed")
+            return True
+
+        except Exception as e:
+            logger.error(f"Repair failed: {e}")
+            return False
+
     def get_stats(self) -> Dict[str, Any]:
         """Get index statistics."""
         try:
+            if not self._use_tantivy:
+                return {
+                    "document_count": len(self._in_memory_docs),
+                    "storage_bytes": 0,
+                    "storage_human": "0MB",
+                    "index_dir": str(self.index_dir),
+                    "backend": "in-memory",
+                }
+
             searcher = self._index.searcher()
             doc_count = searcher.num_docs
 
@@ -350,6 +448,7 @@ class TantivySearch:
                 "storage_bytes": storage_size,
                 "storage_human": f"{storage_size / (1024**2):.1f}MB",
                 "index_dir": str(self.index_dir),
+                "backend": "tantivy",
             }
         except Exception as e:
             return {"error": str(e)}
@@ -358,6 +457,11 @@ class TantivySearch:
         """Clear all documents from index."""
         try:
             with self._lock:
+                if not self._use_tantivy:
+                    self._in_memory_docs = []
+                    logger.info("In-memory index cleared")
+                    return True
+
                 # Delete all documents
                 with self._index.writer() as writer:
                     writer.delete_all_documents()
@@ -383,8 +487,38 @@ class TantivySearch:
 # Backward compatibility aliases
 LuceneSearch = TantivySearch
 LuceneResult = TantivyResult
+WhooshSearch = TantivySearch
+WhooshResult = TantivyResult
 TantivySearch = TantivySearch
 TantivyResult = TantivyResult
+
+
+class HybridLuceneWhoosh:
+    """Compatibility wrapper for legacy hybrid search naming."""
+
+    def __init__(self, index_dir: str = "./data/tantivy_index"):
+        self._search = TantivySearch(index_dir=index_dir)
+
+    def add_document(self, doc):
+        return self._search.add_document(doc)
+
+    def add_documents(self, docs, optimize_after=False):
+        return self._search.add_documents(docs, optimize_after=optimize_after)
+
+    def search(self, query_str, limit=10, doc_filter=None, offset=0):
+        return self._search.search(query_str=query_str, limit=limit, doc_filter=doc_filter, offset=offset)
+
+    def delete_by_doc_id(self, doc_id):
+        return self._search.delete_by_doc_id(doc_id)
+
+    def clear(self):
+        return self._search.clear()
+
+    def get_stats(self):
+        return self._search.get_stats()
+
+    def close(self):
+        return self._search.close()
 
 
 # Global instance

@@ -125,7 +125,7 @@ def cmd_index(args) -> int:
         checkpoint_config = CheckpointConfig(
             commit_every_documents=args.commit_every,
             commit_every_seconds=args.commit_every_seconds,
-            sync_whoosh=args.sync_whoosh,
+            sync_tantivy=args.sync_tantivy,
             verbose=args.verbose,
             checkpoint_dir=os.path.join(index_service.config.qdrant_path, ".checkpoints"),
             error_log_path="./data/.logs"
@@ -519,15 +519,16 @@ def create_parser() -> argparse.ArgumentParser:
         help='Commit after N seconds (default: 60)'
     )
     index_parser.add_argument(
-        '--sync-whoosh',
+        '--sync-tantivy',
         action='store_true',
         default=True,
+        dest='sync_tantivy',
         help='Sync Tantivy after indexing (default: True)'
     )
     index_parser.add_argument(
-        '--no-sync-whoosh',
+        '--no-sync-tantivy',
         action='store_false',
-        dest='sync_whoosh',
+        dest='sync_tantivy',
         help='Disable Tantivy sync after indexing'
     )
     index_parser.add_argument(

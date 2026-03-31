@@ -1,8 +1,14 @@
-# Umberto GUI Specification
+# Umberto GUI Specification (ARCHIVED - See Streamlit Implementation)
 
 ## Overview
 
-A modern desktop GUI for GPU-accelerated semantic document search using PyQt6.
+**NOTE:** This specification documents the legacy PyQt6 desktop GUI architecture. The current implementation uses **Streamlit** for the web-based GUI. See `src/gui/streamlit_app.py` and `src/gui/AGENTS.md` for current architecture.
+
+---
+
+## Legacy PyQt6 Architecture (Preserved for Reference)
+
+Previously, Umberto used PyQt6 for a modern desktop GUI. This section is archived for reference only.
 
 ## Architecture
 

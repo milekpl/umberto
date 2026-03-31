@@ -20,8 +20,8 @@ logger = logging.getLogger(__name__)
 class QdrantConfig:
     """Qdrant configuration."""
 
-    collection_name: str = "umberto"
-    vector_size: int = 384  # Default for MiniLM
+    collection_name: str = "umberto_documents"
+    vector_size: int = 1024  # Default for better quality embeddings (e.g., BGE)
     distance: str = "Cosine"
 
     # Connection mode: "local", "docker", "cloud"
@@ -278,6 +278,7 @@ class QdrantManager:
         query_vector: List[float],
         limit: int = 10,
         query_filter: Optional[Dict] = None,
+        offset: int = 0,
     ) -> List[SearchResult]:
         """
         Search for similar vectors.
@@ -286,6 +287,7 @@ class QdrantManager:
             query_vector: Query embedding vector
             limit: Maximum number of results
             query_filter: Optional Qdrant filter dict
+            offset: Number of results to skip (for pagination)
 
         Returns:
             List of SearchResult objects sorted by score
@@ -318,6 +320,7 @@ class QdrantManager:
             collection_name=self.config.collection_name,
             query=query_vector,
             limit=limit,
+            offset=offset,
             query_filter=qdrant_filter,
             with_payload=True,
             with_vectors=False,

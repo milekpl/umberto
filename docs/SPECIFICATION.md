@@ -69,7 +69,7 @@ Umberto is a **GPU-accelerated semantic search** application with **persistent v
 ┌─────────────────────────────────────────────────────────────────┐
 │                        UMBERTO APPLICATION                        │
 ├─────────────────────────────────────────────────────────────────┤
-│  GUI (PyQt6)  │  CLI (Click)  │  REST API (FastAPI)            │
+│  GUI (Streamlit)  │  CLI (Click)  │  REST API (FastAPI)            │
 └────────────────┼───────────────┼────────────────────────────────┘
                  │               │
                  ▼               ▼
@@ -689,7 +689,7 @@ fastapi>=0.100.0
 uvicorn>=0.23.0
 
 # GUI
-PyQt6>=6.5.0
+streamllit>=1.28.0
 ```
 
 ---

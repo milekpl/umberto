@@ -12,10 +12,23 @@ from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
 import sys
 
+try:
+    import qdrant_client  # type: ignore
+    HAS_QDRANT_CLIENT = True
+except ImportError:
+    HAS_QDRANT_CLIENT = False
+
+try:
+    import tantivy  # type: ignore
+    HAS_TANTIVY = True
+except ImportError:
+    HAS_TANTIVY = False
+
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
+@pytest.mark.skipif(not HAS_QDRANT_CLIENT, reason="qdrant_client not installed")
 class TestQdrantManager:
     """Tests for QdrantManager - Persistent Vector Storage"""
 
@@ -222,6 +235,7 @@ class TestQdrantManager:
         assert manager.initialize_collection() is True
 
 
+@pytest.mark.skipif(not HAS_TANTIVY, reason="tantivy package not installed")
 class TestWhooshSearch:
     """Tests for WhooshSearch - Disk-Based Keyword Search"""
 
@@ -679,7 +693,7 @@ class TestUnifiedIndexService:
 
         config = IndexConfig()
         assert config.qdrant_path == "./data/qdrant"
-        assert config.whoosh_path == "./data/whoosh"
+        assert config.tantivy_path == "./data/tantivy"
         assert config.chunk_size == 512
         assert config.chunk_overlap == 50
         assert config.semantic_weight == 0.7
@@ -749,7 +763,7 @@ class TestUnifiedIndexService:
         service = UnifiedIndexService(config=index_config)
 
         assert service.config.qdrant_path == index_config.qdrant_path
-        assert service.config.whoosh_path == index_config.whoosh_path
+        assert service.config.tantivy_path == index_config.tantivy_path
 
     @pytest.mark.skipif(False, reason="Requires full dependencies")
     def test_fuse_results_basic(self, index_config):

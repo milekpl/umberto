@@ -21,7 +21,7 @@ class CheckpointConfig:
     checkpoint_dir: str = "./data/.checkpoints"
     skip_errors: bool = True
     max_retries: int = 1
-    sync_whoosh: bool = True
+    sync_tantivy: bool = True
     error_log_path: str = "./data/.logs"
     verbose: bool = False
 
@@ -32,6 +32,9 @@ class CheckpointConfig:
     @classmethod
     def from_dict(cls, data: dict) -> 'CheckpointConfig':
         """Create CheckpointConfig from dictionary."""
+        data = data.copy()
+        if 'sync_whoosh' in data:
+            data['sync_tantivy'] = data.pop('sync_whoosh')
         return cls(**data)
 
 
@@ -113,8 +116,13 @@ class IndexingStats:
     total_chunks: int = 0
     total_embedding_time_ms: int = 0
     total_qdrant_time_ms: int = 0
-    total_whoosh_time_ms: int = 0
+    total_tantivy_time_ms: int = 0
     last_file_processed: Optional[str] = None
+
+    @property
+    def total_whoosh_time_ms(self) -> int:
+        """Legacy alias for Tantivy timing."""
+        return self.total_tantivy_time_ms
 
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
@@ -123,6 +131,9 @@ class IndexingStats:
     @classmethod
     def from_dict(cls, data: dict) -> 'IndexingStats':
         """Create IndexingStats from dictionary."""
+        data = data.copy()
+        if 'total_whoosh_time_ms' in data:
+            data['total_tantivy_time_ms'] = data.pop('total_whoosh_time_ms')
         return cls(**data)
 
 

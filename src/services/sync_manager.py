@@ -24,7 +24,7 @@ class SyncManager:
     def __init__(
         self,
         qdrant_manager,
-        whoosh_search,
+        tantivy_search,
         registry_path: str = "./data/.index_state/indexed_documents.json"
     ):
         """
@@ -32,11 +32,12 @@ class SyncManager:
 
         Args:
             qdrant_manager: QdrantManager instance for vector storage
-            whoosh_search: TantivySearch instance for keyword indexing
+            tantivy_search: TantivySearch instance for keyword indexing
             registry_path: Path to the document registry JSON file
         """
         self.qdrant = qdrant_manager
-        self.whoosh = whoosh_search
+        self.tantivy = tantivy_search
+        self.whoosh = tantivy_search  # Backward compatibility
         self.registry_path = Path(registry_path)
         self._batch_size = 100  # Batch size for indexing to Tantivy
 
@@ -169,25 +170,29 @@ class SyncManager:
             logger.error(f"Failed to get Qdrant documents: {e}")
             return []
 
-    def get_whoosh_count(self) -> int:
+    def get_tantivy_count(self) -> int:
         """
         Get total document count from Tantivy.
 
         Returns:
             Number of documents in Tantivy index, 0 if unavailable
         """
-        if not self.whoosh:
+        if not self.tantivy:
             logger.warning("Tantivy search not available")
             return 0
 
         try:
-            stats = self.whoosh.get_stats()
+            stats = self.tantivy.get_stats()
             return stats.get("document_count", 0)
         except Exception as e:
             logger.error(f"Failed to get Tantivy count: {e}")
             return 0
 
-    def sync_whoosh(self) -> dict:
+    def get_whoosh_count(self) -> int:
+        """Backward compatibility method for Getting Whoosh docs count."""
+        return self.get_tantivy_count()
+
+    def sync_tantivy(self) -> dict:
         """
         Main sync method - compare Qdrant with registry and index missing documents.
 
@@ -196,16 +201,16 @@ class SyncManager:
             {
                 "synced": int,        # Number of documents synced
                 "qdrant_count": int,  # Total documents in Qdrant
-                "whoosh_count": int,  # Total documents in Tantivy
+                "tantivy_count": int,  # Total documents in Tantivy
                 "status": str         # Status message
             }
         """
-        if not self.qdrant or not self.whoosh:
+        if not self.qdrant or not self.tantivy:
             logger.error("Qdrant or Tantivy not available for sync")
             return {
                 "synced": 0,
                 "qdrant_count": 0,
-                "whoosh_count": 0,
+                "tantivy_count": 0,
                 "status": "error: Qdrant or Tantivy not available"
             }
 
@@ -226,11 +231,11 @@ class SyncManager:
 
             if not docs_to_sync:
                 logger.info("No documents to sync - Qdrant and registry are in sync")
-                whoosh_count = self.get_whoosh_count()
+                tantivy_count = self.get_tantivy_count()
                 return {
                     "synced": 0,
                     "qdrant_count": qdrant_count,
-                    "whoosh_count": whoosh_count,
+                    "tantivy_count": tantivy_count,
                     "status": "already_synced"
                 }
 
@@ -284,7 +289,7 @@ class SyncManager:
                         # Add chunks to Tantivy in batches
                         for i in range(0, len(chunks), self._batch_size):
                             batch = chunks[i:i + self._batch_size]
-                            self.whoosh.add_documents(batch)
+                            self.tantivy.add_documents(batch)
 
                         synced_count += 1
                         logger.debug(f"Synced document {doc_id} with {len(chunks)} chunks")
@@ -296,12 +301,12 @@ class SyncManager:
             # Update registry with synced documents
             self.update_registry(qdrant_docs)
 
-            whoosh_count = self.get_whoosh_count()
+            tantivy_count = self.get_tantivy_count()
 
             return {
                 "synced": synced_count,
                 "qdrant_count": qdrant_count,
-                "whoosh_count": whoosh_count,
+                "tantivy_count": tantivy_count,
                 "status": "completed" if synced_count > 0 else "already_synced"
             }
 
@@ -310,9 +315,13 @@ class SyncManager:
             return {
                 "synced": 0,
                 "qdrant_count": 0,
-                "whoosh_count": 0,
+                "tantivy_count": 0,
                 "status": f"error: {str(e)}"
             }
+
+    def sync_whoosh(self) -> dict:
+        """Backward compatibility method for sync_whoosh."""
+        return self.sync_tantivy()
 
     def update_registry(self, documents: List[dict]) -> None:
         """
@@ -342,7 +351,7 @@ class SyncManager:
             Dictionary with:
             {
                 "qdrant_points": int,   # Total points in Qdrant
-                "whoosh_documents": int, # Total documents in Tantivy
+                "tantivy_documents": int, # Total documents in Tantivy
                 "delta": int,           # Difference between Qdrant and Tantivy
                 "status": str           # Health status
             }
@@ -358,13 +367,13 @@ class SyncManager:
                     logger.warning(f"Could not get Qdrant points: {e}")
 
             # Get Tantivy document count
-            whoosh_docs = self.get_whoosh_count()
+            tantivy_docs = self.get_tantivy_count()
 
             # Calculate delta
-            delta = qdrant_points - whoosh_docs
+            delta = qdrant_points - tantivy_docs
 
             # Determine status
-            if qdrant_points == 0 and whoosh_docs == 0:
+            if qdrant_points == 0 and tantivy_docs == 0:
                 status = "empty"
             elif delta == 0:
                 status = "synced"
@@ -375,7 +384,7 @@ class SyncManager:
 
             return {
                 "qdrant_points": qdrant_points,
-                "whoosh_documents": whoosh_docs,
+                "tantivy_documents": tantivy_docs,
                 "delta": delta,
                 "status": status
             }
@@ -384,7 +393,7 @@ class SyncManager:
             logger.error(f"Health check failed: {e}")
             return {
                 "qdrant_points": 0,
-                "whoosh_documents": 0,
+                "tantivy_documents": 0,
                 "delta": 0,
                 "status": f"error: {str(e)}"
             }
@@ -396,7 +405,7 @@ _sync_manager: Optional[SyncManager] = None
 
 def get_sync_manager(
     qdrant_manager=None,
-    whoosh_search=None,
+    tantivy_search=None,
     registry_path: str = "./data/.index_state/indexed_documents.json"
 ) -> SyncManager:
     """
@@ -404,7 +413,7 @@ def get_sync_manager(
 
     Args:
         qdrant_manager: QdrantManager instance (optional, creates if not provided)
-        whoosh_search: TantivySearch instance (optional, creates if not provided)
+        tantivy_search: TantivySearch instance (optional, creates if not provided)
         registry_path: Path to registry file
 
     Returns:
@@ -418,13 +427,13 @@ def get_sync_manager(
             from .qdrant_manager import LocalQdrantManager
             qdrant_manager = LocalQdrantManager()
 
-        if whoosh_search is None:
+        if tantivy_search is None:
             from .keyword_search import TantivySearch
-            whoosh_search = TantivySearch()
+            tantivy_search = TantivySearch()
 
         _sync_manager = SyncManager(
             qdrant_manager=qdrant_manager,
-            whoosh_search=whoosh_search,
+            tantivy_search=tantivy_search,
             registry_path=registry_path
         )
 

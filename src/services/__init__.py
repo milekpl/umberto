@@ -18,6 +18,9 @@ from .qdrant_manager import (
 from .keyword_search import (
     TantivySearch,
     TantivyResult,
+    WhooshSearch,
+    WhooshResult,
+    HybridLuceneWhoosh,
     LuceneSearch,  # Backward compatibility alias
     LuceneResult,  # Backward compatibility alias
     get_keyword_search,
@@ -66,6 +69,9 @@ __all__ = [
     # Full-text Search (Tantivy)
     "TantivySearch",
     "TantivyResult",
+    "WhooshSearch",
+    "WhooshResult",
+    "HybridLuceneWhoosh",
     "LuceneSearch",  # Backward compatibility
     "LuceneResult",  # Backward compatibility
     "get_keyword_search",

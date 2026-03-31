@@ -1,7 +1,7 @@
 """
 Unit tests for SyncManager service.
 
-Tests load_registry, save_registry, get_health_status, and sync_whoosh.
+Tests load_registry, save_registry, get_health_status, and sync_tantivy.
 """
 
 import pytest
@@ -27,18 +27,18 @@ def mock_qdrant_manager():
 
 
 @pytest.fixture
-def mock_whoosh_search():
-    """Create a mock WhooshSearch."""
+def mock_tantivy_search():
+    """Create a mock TantivySearch."""
     mock = MagicMock()
     return mock
 
 
 @pytest.fixture
-def sync_manager(mock_qdrant_manager, mock_whoosh_search, temp_registry_dir):
+def sync_manager(mock_qdrant_manager, mock_tantivy_search, temp_registry_dir):
     """Create a SyncManager with mocked dependencies."""
     return SyncManager(
         qdrant_manager=mock_qdrant_manager,
-        whoosh_search=mock_whoosh_search,
+        tantivy_search=mock_tantivy_search,
         registry_path=os.path.join(temp_registry_dir, "indexed_documents.json"),
     )
 
@@ -92,7 +92,7 @@ class TestSyncManager:
         nested_path = os.path.join(temp_registry_dir, "nested", "deep", "registry.json")
         manager = SyncManager(
             qdrant_manager=sync_manager.qdrant,
-            whoosh_search=sync_manager.whoosh,
+            tantivy_search=sync_manager.whoosh,
             registry_path=nested_path,
         )
 
@@ -110,67 +110,67 @@ class TestSyncManager:
         result = sync_manager.load_registry()
         assert result == {}
 
-    def test_get_health_status_synced(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
-        """Test get_health_status when Qdrant and Whoosh are synced."""
+    def test_get_health_status_synced(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
+        """Test get_health_status when Qdrant and Tantivy are synced."""
         # Mock Qdrant collection info
         mock_collection_info = MagicMock()
         mock_collection_info.points_count = 100
         mock_qdrant_manager.client.get_collection.return_value = mock_collection_info
 
-        # Mock Whoosh stats
-        mock_whoosh_search.get_stats.return_value = {"document_count": 100}
+        # Mock Tantivy stats
+        mock_tantivy_search.get_stats.return_value = {"document_count": 100}
 
         result = sync_manager.get_health_status()
 
         assert result["status"] == "synced"
         assert result["qdrant_points"] == 100
-        assert result["whoosh_documents"] == 100
+        assert result["tantivy_documents"] == 100
         assert result["delta"] == 0
 
-    def test_get_health_status_out_of_sync(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
+    def test_get_health_status_out_of_sync(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
         """Test get_health_status when Qdrant has more points."""
         mock_collection_info = MagicMock()
         mock_collection_info.points_count = 150
         mock_qdrant_manager.client.get_collection.return_value = mock_collection_info
 
-        mock_whoosh_search.get_stats.return_value = {"document_count": 100}
+        mock_tantivy_search.get_stats.return_value = {"document_count": 100}
 
         result = sync_manager.get_health_status()
 
         assert result["status"] == "out_of_sync"
         assert result["delta"] == 50
 
-    def test_get_health_status_empty(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
+    def test_get_health_status_empty(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
         """Test get_health_status when both are empty."""
         mock_collection_info = MagicMock()
         mock_collection_info.points_count = 0
         mock_qdrant_manager.client.get_collection.return_value = mock_collection_info
 
-        mock_whoosh_search.get_stats.return_value = {"document_count": 0}
+        mock_tantivy_search.get_stats.return_value = {"document_count": 0}
 
         result = sync_manager.get_health_status()
 
         assert result["status"] == "empty"
         assert result["qdrant_points"] == 0
 
-    def test_get_health_status_over_indexed(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
-        """Test get_health_status when Whoosh has more than Qdrant."""
+    def test_get_health_status_over_indexed(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
+        """Test get_health_status when Tantivy has more than Qdrant."""
         mock_collection_info = MagicMock()
         mock_collection_info.points_count = 80
         mock_qdrant_manager.client.get_collection.return_value = mock_collection_info
 
-        mock_whoosh_search.get_stats.return_value = {"document_count": 100}
+        mock_tantivy_search.get_stats.return_value = {"document_count": 100}
 
         result = sync_manager.get_health_status()
 
         assert result["status"] == "over_indexed"
         assert result["delta"] == -20
 
-    def test_get_health_status_qdrant_error(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
+    def test_get_health_status_qdrant_error(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
         """Test get_health_status handles Qdrant errors."""
         mock_qdrant_manager.client.get_collection.side_effect = Exception("Qdrant error")
 
-        mock_whoosh_search.get_stats.return_value = {"document_count": 0}
+        mock_tantivy_search.get_stats.return_value = {"document_count": 0}
 
         result = sync_manager.get_health_status()
 
@@ -179,34 +179,34 @@ class TestSyncManager:
         assert result["qdrant_points"] == 0
         assert result["status"] == "empty"
 
-    def test_sync_whoosh_no_qdrant(self, temp_registry_dir):
-        """Test sync_whoosh when Qdrant is not available."""
+    def test_sync_tantivy_no_qdrant(self, temp_registry_dir):
+        """Test sync_tantivy when Qdrant is not available."""
         manager = SyncManager(
             qdrant_manager=None,
-            whoosh_search=MagicMock(),
+            tantivy_search=MagicMock(),
             registry_path=os.path.join(temp_registry_dir, "test.json"),
         )
 
-        result = manager.sync_whoosh()
+        result = manager.sync_tantivy()
 
         assert result["synced"] == 0
-        assert result["status"] == "error: Qdrant or Whoosh not available"
+        assert result["status"] == "error: Qdrant or Tantivy not available"
 
-    def test_sync_whoosh_no_whoosh(self, temp_registry_dir, mock_qdrant_manager):
-        """Test sync_whoosh when Whoosh is not available."""
+    def test_sync_tantivy_no_tantivy(self, temp_registry_dir, mock_qdrant_manager):
+        """Test sync_tantivy when Tantivy is not available."""
         manager = SyncManager(
             qdrant_manager=mock_qdrant_manager,
-            whoosh_search=None,
+            tantivy_search=None,
             registry_path=os.path.join(temp_registry_dir, "test.json"),
         )
 
-        result = manager.sync_whoosh()
+        result = manager.sync_tantivy()
 
         assert result["synced"] == 0
-        assert result["status"] == "error: Qdrant or Whoosh not available"
+        assert result["status"] == "error: Qdrant or Tantivy not available"
 
-    def test_sync_whoosh_already_synced(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
-        """Test sync_whoosh when already in sync."""
+    def test_sync_tantivy_already_synced(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
+        """Test sync_tantivy when already in sync."""
         # Setup mock Qdrant documents
         mock_qdrant_docs = [
             {"doc_id": "doc-1", "file_path": "/a.pdf", "title": "A", "chunk_count": 5},
@@ -218,7 +218,7 @@ class TestSyncManager:
         mock_point.payload = {"doc_id": "doc-1", "file_path": "/a.pdf", "title": "A"}
         mock_qdrant_manager.client.scroll.return_value = ([mock_point], None)
 
-        mock_whoosh_search.get_stats.return_value = {"document_count": 2}
+        mock_tantivy_search.get_stats.return_value = {"document_count": 2}
 
         # Pre-populate registry
         sync_manager.save_registry({
@@ -226,13 +226,13 @@ class TestSyncManager:
             "doc-2": {"doc_id": "doc-2", "file_path": "/b.pdf"},
         })
 
-        result = sync_manager.sync_whoosh()
+        result = sync_manager.sync_tantivy()
 
         assert result["synced"] == 0
         assert result["status"] == "already_synced"
 
-    def test_sync_whoosh_with_documents_to_sync(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
-        """Test sync_whoosh syncs new documents."""
+    def test_sync_tantivy_with_documents_to_sync(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
+        """Test sync_tantivy syncs new documents."""
         # Setup mock Qdrant documents
         def mock_scroll(collection_name, limit, offset, with_payload, with_vectors, scroll_filter=None):
             if offset is None:
@@ -247,10 +247,10 @@ class TestSyncManager:
                 return ([], None)
 
         mock_qdrant_manager.client.scroll.side_effect = mock_scroll
-        mock_whoosh_search.get_stats.return_value = {"document_count": 0}
-        mock_whoosh_search.add_documents = MagicMock()
+        mock_tantivy_search.get_stats.return_value = {"document_count": 0}
+        mock_tantivy_search.add_documents = MagicMock()
 
-        result = sync_manager.sync_whoosh()
+        result = sync_manager.sync_tantivy()
 
         # Should have tried to sync
         assert "status" in result
@@ -263,19 +263,19 @@ class TestSyncManager:
 
         assert result == []
 
-    def test_get_whoosh_count(self, sync_manager, mock_whoosh_search):
-        """Test get_whoosh_count returns correct count."""
-        mock_whoosh_search.get_stats.return_value = {"document_count": 42}
+    def test_get_tantivy_count(self, sync_manager, mock_tantivy_search):
+        """Test get_tantivy_count returns correct count."""
+        mock_tantivy_search.get_stats.return_value = {"document_count": 42}
 
-        count = sync_manager.get_whoosh_count()
+        count = sync_manager.get_tantivy_count()
 
         assert count == 42
 
-    def test_get_whoosh_count_error(self, sync_manager, mock_whoosh_search):
-        """Test get_whoosh_count handles errors."""
-        mock_whoosh_search.get_stats.side_effect = Exception("Whoosh error")
+    def test_get_tantivy_count_error(self, sync_manager, mock_tantivy_search):
+        """Test get_tantivy_count handles errors."""
+        mock_tantivy_search.get_stats.side_effect = Exception("Tantivy error")
 
-        count = sync_manager.get_whoosh_count()
+        count = sync_manager.get_tantivy_count()
 
         assert count == 0
 
@@ -293,44 +293,44 @@ class TestSyncManager:
         assert "doc-2" in registry
         assert registry["doc-1"]["chunk_count"] == 5
 
-    def test_health_status_structure(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
+    def test_health_status_structure(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
         """Test get_health_status returns correct structure."""
         mock_collection_info = MagicMock()
         mock_collection_info.points_count = 100
         mock_qdrant_manager.client.get_collection.return_value = mock_collection_info
 
-        mock_whoosh_search.get_stats.return_value = {"document_count": 80}
+        mock_tantivy_search.get_stats.return_value = {"document_count": 80}
 
         result = sync_manager.get_health_status()
 
         # Verify all expected keys are present
         assert "qdrant_points" in result
-        assert "whoosh_documents" in result
+        assert "tantivy_documents" in result
         assert "delta" in result
         assert "status" in result
 
         # Verify types
         assert isinstance(result["qdrant_points"], int)
-        assert isinstance(result["whoosh_documents"], int)
+        assert isinstance(result["tantivy_documents"], int)
         assert isinstance(result["delta"], int)
         assert isinstance(result["status"], str)
 
-    def test_sync_whoosh_returns_correct_structure(self, sync_manager, mock_qdrant_manager, mock_whoosh_search):
-        """Test sync_whoosh returns correct result structure."""
+    def test_sync_tantivy_returns_correct_structure(self, sync_manager, mock_qdrant_manager, mock_tantivy_search):
+        """Test sync_tantivy returns correct result structure."""
         # Setup minimal mock to avoid errors
         mock_qdrant_manager.client.scroll.return_value = ([], None)
-        mock_whoosh_search.get_stats.return_value = {"document_count": 0}
+        mock_tantivy_search.get_stats.return_value = {"document_count": 0}
 
-        result = sync_manager.sync_whoosh()
+        result = sync_manager.sync_tantivy()
 
         # Verify all expected keys are present
         assert "synced" in result
         assert "qdrant_count" in result
-        assert "whoosh_count" in result
+        assert "tantivy_count" in result
         assert "status" in result
 
         # Verify types
         assert isinstance(result["synced"], int)
         assert isinstance(result["qdrant_count"], int)
-        assert isinstance(result["whoosh_count"], int)
+        assert isinstance(result["tantivy_count"], int)
         assert isinstance(result["status"], str)

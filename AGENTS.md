@@ -26,10 +26,10 @@ GPU-accelerated semantic document search application with keyword search fallbac
 ## For AI Agents
 
 ### Working In This Directory
-- Python project using PyQt6 for GUI
+- Python project using Streamlit for web GUI
 - Requires Qdrant vector database (run via Docker)
 - GPU acceleration via PyTorch with CUDA support
-- Run GUI with `run_gui.bat`
+- Run web UI with `streamlit run src/gui/streamlit_app.py`
 
 ### Testing Requirements
 - Run `pytest tests/` for unit tests
@@ -38,14 +38,14 @@ GPU-accelerated semantic document search application with keyword search fallbac
 ### Common Patterns
 - Use dataclasses for data models
 - Service layer pattern for business logic
-- PyQt6 for GUI components
+- Streamlit for responsive web UI
 
 ## Dependencies
 
 ### External
-- PyQt6 6.5+ - GUI framework
+- Streamlit 1.28+ - Web GUI framework
 - Qdrant client 1.16+ - Vector database
 - PyTorch 2.0+ - ML/embeddings
-- Whoosh 2.7+ - Keyword search
+- Tantivy - Keyword search engine
 
 <!-- MANUAL: -->

@@ -30,7 +30,7 @@ A local desktop application for semantic search over multilingual documents usin
 
 ### Software
 - PyTorch 2.0+ with CUDA support (optional)
-- PyQt6 for GUI
+- Streamlit for web GUI
 
 ## Quick Start
 
@@ -67,8 +67,6 @@ start_qdrant_docker.bat
 ```
 
 ### 4. Run the Application
-
-**Current Status:** The core semantic search engine is complete. GUI is planned for future development.
 
 **Running the Search Service (Console):**
 ```bash

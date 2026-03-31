@@ -4,25 +4,22 @@
 # gui
 
 ## Purpose
-PyQt6-based GUI application for document management and search.
+Streamlit-based web GUI application for document management and search.
 
 ## Key Files
 | File | Description |
 |------|-------------|
 | `__init__.py` | Package initialization |
-| `main.py` | GUI entry point with --log support |
-| `main_window.py` | Main window application |
-| `document_panel.py` | Document list and import UI |
-| `search_panel.py` | Search interface |
-| `settings_dialog.py` | Settings and collection management |
-| `gpu_monitor.py` | GPU status display widget |
+| `streamlit_app.py` | Main web UI entry point |
+| `main_window.py` | Minimal stub for backwards compatibility |
+| `settings_dialog.py` | Minimal stub for backwards compatibility |
 
 ## For AI Agents
 
 ### Working In This Directory
-- PyQt6 GUI components
-- Uses signals for threading (DocumentImportThread)
-- Supports --log flag for verbose output
+- Streamlit web components and layout
+- Cache decorators for session state
+- Run with: `streamlit run streamlit_app.py`
 
 ### Testing Requirements
 - Tests in ../../tests/

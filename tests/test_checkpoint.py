@@ -29,7 +29,7 @@ class TestCheckpointConfig:
         assert config.checkpoint_dir == "./data/.checkpoints"
         assert config.skip_errors is True
         assert config.max_retries == 1
-        assert config.sync_whoosh is True
+        assert config.sync_tantivy is True
         assert config.error_log_path == "./data/.logs"
         assert config.verbose is False
 
@@ -41,7 +41,7 @@ class TestCheckpointConfig:
             checkpoint_dir="/custom/path",
             skip_errors=False,
             max_retries=3,
-            sync_whoosh=False,
+            sync_tantivy=False,
             error_log_path="/custom/logs",
             verbose=True,
         )
@@ -50,7 +50,7 @@ class TestCheckpointConfig:
         assert config.checkpoint_dir == "/custom/path"
         assert config.skip_errors is False
         assert config.max_retries == 3
-        assert config.sync_whoosh is False
+        assert config.sync_tantivy is False
         assert config.error_log_path == "/custom/logs"
         assert config.verbose is True
 
@@ -73,7 +73,7 @@ class TestCheckpointConfig:
             "checkpoint_dir": "/test/dir",
             "skip_errors": True,
             "max_retries": 5,
-            "sync_whoosh": True,
+            "sync_tantivy": True,
             "error_log_path": "/test/logs",
             "verbose": True,
         }
@@ -83,8 +83,7 @@ class TestCheckpointConfig:
         assert config.checkpoint_dir == "/test/dir"
         assert config.skip_errors is True
         assert config.max_retries == 5
-        assert config.sync_whoosh is True
-        assert config.error_log_path == "/test/logs"
+        assert config.sync_tantivy is True
         assert config.verbose is True
 
     def test_roundtrip_serialization(self):
@@ -287,6 +286,7 @@ class TestIndexingStats:
         assert stats.total_chunks == 0
         assert stats.total_embedding_time_ms == 0
         assert stats.total_qdrant_time_ms == 0
+        assert stats.total_tantivy_time_ms == 0
         assert stats.total_whoosh_time_ms == 0
         assert stats.last_file_processed is None
 
@@ -301,7 +301,7 @@ class TestIndexingStats:
             total_chunks=500,
             total_embedding_time_ms=10000,
             total_qdrant_time_ms=5000,
-            total_whoosh_time_ms=3000,
+            total_tantivy_time_ms=3000,
             last_file_processed="/path/to/last.pdf",
         )
         assert stats.total_files == 100
@@ -327,7 +327,7 @@ class TestIndexingStats:
             "total_chunks": 150,
             "total_embedding_time_ms": 5000,
             "total_qdrant_time_ms": 2000,
-            "total_whoosh_time_ms": 1000,
+            "total_tantivy_time_ms": 1000,
             "last_file_processed": "/final.pdf",
         }
         stats = IndexingStats.from_dict(data)

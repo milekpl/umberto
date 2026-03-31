@@ -17,7 +17,8 @@ class ErrorPhase(Enum):
     CHUNKING = "chunking"
     EMBEDDING = "embedding"
     QDRANT = "qdrant"
-    WHOOSH = "whoosh"
+    TANTIVY = "tantivy"
+    WHOOSH = "whoosh"  # Backward compatibility
     CHECKPOINT = "checkpoint"
 
 

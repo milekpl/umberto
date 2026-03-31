@@ -23,12 +23,13 @@ class TestErrorPhase:
         assert ErrorPhase.CHUNKING.value == "chunking"
         assert ErrorPhase.EMBEDDING.value == "embedding"
         assert ErrorPhase.QDRANT.value == "qdrant"
+        assert ErrorPhase.TANTIVY.value == "tantivy"
         assert ErrorPhase.WHOOSH.value == "whoosh"
         assert ErrorPhase.CHECKPOINT.value == "checkpoint"
 
     def test_error_phase_count(self):
         """Test ErrorPhase has expected number of values."""
-        assert len(ErrorPhase) == 6
+        assert len(ErrorPhase) == 7
 
 
 class TestErrorSeverity:

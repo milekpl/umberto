@@ -28,13 +28,9 @@ from concurrent.futures import ThreadPoolExecutor
 import logging
 from datetime import datetime
 
-# Optional: PyQt6 for settings (Streamlit doesn't use this)
-try:
-    from PyQt6.QtCore import QSettings
-    HAS_QT = True
-except ImportError:
-    HAS_QT = False
-    QSettings = None
+# No Qt dependency; settings are managed through files or environment in Streamlit/CLI mode
+HAS_QT = False
+QSettings = None
 
 # Import durable indexing models and services
 from src.models.checkpoint import (
@@ -58,8 +54,8 @@ class IndexConfig:
 
     # Paths (configurable)
     qdrant_path: str = "./data/qdrant"
-    whoosh_path: str = "./data/whoosh"
-    collection_name: str = "umberto"
+    tantivy_path: str = "./data/tantivy"
+    collection_name: str = "umberto_documents"
 
     # Connection mode: "local", "docker", "cloud"
     qdrant_connection_mode: str = "local"
@@ -88,18 +84,28 @@ class IndexConfig:
             return "auto"
 
     # Chunking - larger chunks = more efficient GPU batching
-    chunk_size: int = 1024  # tokens
-    chunk_overlap: int = 100  # tokens
+    chunk_size: int = 512  # tokens
+    chunk_overlap: int = 50  # tokens
 
     # Search
     semantic_weight: float = 0.7
     keyword_weight: float = 0.3
     top_k: int = 10
 
+    whoosh_path: str = "./data/tantivy"
+
+    def __post_init__(self):
+        """Sync tantivy and whoosh path fields for backward compatibility."""
+        if self.whoosh_path:
+            self.tantivy_path = self.whoosh_path
+        else:
+            self.whoosh_path = self.tantivy_path
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary for JSON serialization."""
         return {
             "qdrant_path": self.qdrant_path,
+            "tantivy_path": self.tantivy_path,
             "whoosh_path": self.whoosh_path,
             "embedding_model": self.embedding_model,
             "embedding_device": self.embedding_device,
@@ -148,6 +154,8 @@ class IndexStats:
     total_documents: int = 0
     total_chunks: int = 0
     qdrant_points: int = 0
+    tantivy_docs: int = 0
+    whoosh_docs: int = 0
     unique_documents: int = 0  # Unique file count (not chunks)
     embedding_model: str = ""
     storage_bytes: int = 0
@@ -239,7 +247,7 @@ class UnifiedIndexService:
 
         # Initialize other components (embedding is lazy)
         self._init_qdrant()
-        self._init_whoosh()
+        self._init_tantivy()
         self._init_extractor()
 
         # Thread pool for parallel processing
@@ -276,16 +284,18 @@ class UnifiedIndexService:
             logger.error(f"Qdrant not available: {e}")
             self.qdrant = None
 
-    def _init_whoosh(self) -> None:
+    def _init_tantivy(self) -> None:
         """Initialize Tantivy keyword search."""
         try:
             from .keyword_search import TantivySearch
 
-            self.whoosh = TantivySearch(index_dir=self.config.whoosh_path)
+            self.tantivy = TantivySearch(index_dir=self.config.tantivy_path)
+            self.tantivy = self.tantivy  # Backward compatibility
             logger.info("Tantivy initialized")
         except ImportError as e:
             logger.error(f"Tantivy not available: {e}")
-            self.whoosh = None
+            self.tantivy = None
+            self.tantivy = None
 
     def _init_extractor(self) -> None:
         """Initialize document extractor."""
@@ -402,8 +412,10 @@ class UnifiedIndexService:
             self.config.embedding_batch_size = 16
 
     def _get_metadata_path(self) -> Path:
-        """Get path to index metadata file."""
-        return Path(self.config.qdrant_path) / INDEX_METADATA_FILE
+        """Get path to index metadata file (collection-specific)."""
+        collection_dir = Path(self.config.qdrant_path) / "collections" / self.config.collection_name
+        collection_dir.mkdir(parents=True, exist_ok=True)
+        return collection_dir / INDEX_METADATA_FILE
 
     def _save_metadata(self, indexed_files: Optional[set] = None) -> bool:
         """Save index metadata to sidecar JSON file."""
@@ -419,7 +431,7 @@ class UnifiedIndexService:
                 "chunk_size": self.config.chunk_size,
                 "chunk_overlap": self.config.chunk_overlap,
                 "qdrant_path": self.config.qdrant_path,
-                "whoosh_path": self.config.whoosh_path,
+                "tantivy_path": self.config.tantivy_path,
             }
 
             # Include indexed files tracking if provided
@@ -442,6 +454,11 @@ class UnifiedIndexService:
             if metadata_path.exists():
                 with open(metadata_path, 'r', encoding='utf-8') as f:
                     return json.load(f)
+            # Backward compat: fall back to old shared metadata path
+            old_metadata_path = Path(self.config.qdrant_path) / INDEX_METADATA_FILE
+            if old_metadata_path.exists():
+                with open(old_metadata_path, 'r', encoding='utf-8') as f:
+                    return json.load(f)
             return None
         except Exception as e:
             logger.error(f"Failed to load metadata: {e}")
@@ -453,6 +470,13 @@ class UnifiedIndexService:
         if metadata and "indexed_files" in metadata:
             return set(metadata["indexed_files"])
         return set()
+
+    def get_indexed_files_count(self) -> int:
+        """Get count of unique indexed files without loading the full list."""
+        metadata = self._load_metadata()
+        if metadata and "indexed_files" in metadata:
+            return len(metadata["indexed_files"])
+        return 0
 
     def get_indexed_files_fast(self) -> List[Tuple[str, str, int, float]]:
         """
@@ -650,13 +674,14 @@ class UnifiedIndexService:
                     }
                     for c in chunks
                 ]
-                # Use chunk_id as point_id for deduplication (upsert updates existing points)
-                point_ids = [c["chunk_id"] for c in chunks]
+                # Use deterministic UUIDs derived from chunk_id for deduplication
+                # Qdrant requires valid UUID for point ID in current versions.
+                point_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, c["chunk_id"])) for c in chunks]
                 self.qdrant.upsert_embeddings(embeddings.tolist(), payloads, point_ids=point_ids)
 
             # 6. Index in Tantivy
-            if self.whoosh:
-                self.whoosh.add_documents(chunks)
+            if self.tantivy:
+                self.tantivy.add_documents(chunks)
 
             # 7. Track indexed file and save metadata
             indexed_files = self._get_indexed_files()
@@ -878,9 +903,9 @@ class UnifiedIndexService:
                 self.qdrant.upsert_embeddings(embeddings, payloads, point_ids=point_ids)
                 logger.info(f"Stored {len(embeddings)} points in Qdrant")
 
-            if self.whoosh:
+            if self.tantivy:
                 # Tantivy stores full text + uuid for keyword search
-                whoosh_docs = [
+                tantivy_docs = [
                     {
                         "uuid": chunk["uuid"],
                         "doc_id": chunk["doc_id"],
@@ -892,8 +917,8 @@ class UnifiedIndexService:
                     }
                     for chunk in valid_chunks
                 ]
-                self.whoosh.add_documents(whoosh_docs)
-                logger.info(f"Indexed {len(whoosh_docs)} documents in Tantivy")
+                self.tantivy.add_documents(tantivy_docs)
+                logger.info(f"Indexed {len(tantivy_docs)} documents in Tantivy")
 
             # Track indexed files (for fast --new-only filtering without Qdrant scroll)
             indexed_files = self._get_indexed_files()
@@ -934,7 +959,7 @@ class UnifiedIndexService:
                     logger.error(f"Error indexing {file_path}: {e2}")
             return results
 
-    def search(self, query: str, top_k: Optional[int] = None) -> List[SearchResult]:
+    def search(self, query: str, top_k: Optional[int] = None, offset: int = 0) -> List[SearchResult]:
         """
         Search across indexed documents.
 
@@ -947,13 +972,14 @@ class UnifiedIndexService:
         Args:
             query: Search query (use "quoted phrases" for exact phrase matching)
             top_k: Maximum results (default from config)
+            offset: Number of results to skip (for pagination)
 
         Returns:
             List of SearchResult sorted by score
         """
         top_k = top_k or self.config.top_k
 
-        if not self.qdrant and not self.whoosh:
+        if not self.qdrant and not self.tantivy:
             raise RuntimeError("No search backend available")
 
         # 1. Generate query embedding
@@ -964,23 +990,43 @@ class UnifiedIndexService:
         if self.qdrant:
             try:
                 semantic_results = self.qdrant.search(
-                    query_vector=query_embedding, limit=top_k * 2
+                    query_vector=query_embedding, limit=top_k * 2, offset=offset
                 )
             except Exception as e:
                 logger.error(f"Semantic search failed: {e}")
 
         # 3. Keyword search (Tantivy)
         keyword_results = []
-        if self.whoosh:
+        if self.tantivy:
             try:
                 # Extract phrases for boosting (quoted strings)
                 phrases = self._extract_phrases(query)
-                keyword_results = self.whoosh.search(query_str=query, limit=top_k * 2)
+                keyword_results = self.tantivy.search(query_str=query, limit=top_k * 2, offset=offset)
             except Exception as e:
                 logger.error(f"Keyword search failed: {e}")
 
         # 4. Fuse results
         results = self._fuse_results(semantic_results, keyword_results, top_k)
+
+        # 5. Fill missing text snippets for semantic-only results (Qdrant payloads omit text)
+        if self.tantivy:
+            missing_doc_ids = [r.doc_id for r in results if not r.text and r.doc_id]
+            if missing_doc_ids:
+                try:
+                    snippet_hits = self.tantivy.search(
+                        query_str=query,
+                        limit=len(missing_doc_ids) * 3,
+                        doc_filter=missing_doc_ids,
+                    )
+                    text_lookup: Dict[str, str] = {}
+                    for hit in snippet_hits:
+                        if hit.doc_id not in text_lookup:
+                            text_lookup[hit.doc_id] = hit.text
+                    for r in results:
+                        if not r.text and r.doc_id in text_lookup:
+                            r.text = text_lookup[r.doc_id]
+                except Exception as e:
+                    logger.warning(f"Snippet enrichment failed: {e}")
 
         return results
 
@@ -995,9 +1041,9 @@ class UnifiedIndexService:
         """Close all services properly to ensure data persistence and release lock."""
         if self.qdrant:
             self.qdrant.close()
-        if self.whoosh:
-            if hasattr(self.whoosh, 'close'):
-                self.whoosh.close()
+        if self.tantivy:
+            if hasattr(self.tantivy, 'close'):
+                self.tantivy.close()
 
         # Delete lock file to allow clean restart
         lock_path = Path(self.config.qdrant_path) / ".lock"
@@ -1047,6 +1093,8 @@ class UnifiedIndexService:
                 existing = results_map[chunk_id]
                 existing.keyword_score = norm_score
                 existing.source = "hybrid"
+                if not existing.text:
+                    existing.text = r.text  # Tantivy has text; Qdrant payload does not
             else:
                 results_map[chunk_id] = SearchResult(
                     doc_id=r.doc_id,
@@ -1089,9 +1137,9 @@ class UnifiedIndexService:
             except Exception as e:
                 logger.error(f"Qdrant delete failed: {e}")
 
-        if self.whoosh:
+        if self.tantivy:
             try:
-                self.whoosh.delete_by_doc_id(doc_id)
+                self.tantivy.delete_by_doc_id(doc_id)
                 deleted = True
             except Exception as e:
                 logger.error(f"Tantivy delete failed: {e}")
@@ -1224,7 +1272,7 @@ class UnifiedIndexService:
                 logger.warning(f"Could not list Qdrant documents: {e}\n{traceback.format_exc()}")
 
         # If no Qdrant, try Tantivy
-        if not doc_chunks and self.whoosh:
+        if not doc_chunks and self.tantivy:
             try:
                 # Tantivy doesn't easily give doc_ids, skip for now
                 logger.info("No Qdrant data, skipping Tantivy document listing")
@@ -1257,7 +1305,7 @@ class UnifiedIndexService:
             logger.warning("Qdrant not available, cannot rebuild keyword index")
             return 0
 
-        if not self.whoosh:
+        if not self.tantivy:
             logger.warning("Tantivy/Tantivy not available, cannot rebuild keyword index")
             return 0
 
@@ -1265,7 +1313,7 @@ class UnifiedIndexService:
             logger.info("Starting keyword index rebuild from Qdrant data...")
 
             # Clear existing Tantivy index first
-            self.whoosh.clear()
+            self.tantivy.clear()
             logger.info("Cleared existing Tantivy index")
 
             # Query all points from Qdrant with payloads
@@ -1329,7 +1377,7 @@ class UnifiedIndexService:
                 total_batches = (len(all_chunks) + batch_size - 1) // batch_size
 
                 logger.info(f"Adding batch {batch_num}/{total_batches} ({len(batch)} chunks)...")
-                indexed = self.whoosh.add_documents(batch)
+                indexed = self.tantivy.add_documents(batch)
                 total_indexed += indexed
 
             logger.info(f"Rebuilt keyword index with {total_indexed} documents")
@@ -1348,8 +1396,8 @@ class UnifiedIndexService:
             if not self.qdrant.clear_collection():
                 success = False
 
-        if self.whoosh:
-            if not self.whoosh.clear():
+        if self.tantivy:
+            if not self.tantivy.clear():
                 success = False
 
         # Delete metadata file
@@ -1452,10 +1500,10 @@ class UnifiedIndexService:
                             logger.warning(f"Failed to delete point {point_id}: {ex}")
 
             # Delete duplicate chunks from Tantivy in one batch call
-            if self.whoosh and chunk_ids_to_delete:
+            if self.tantivy and chunk_ids_to_delete:
                 logger.info(f"Removing {len(chunk_ids_to_delete)} duplicate docs from Tantivy...")
                 try:
-                    result["tantivy_deleted"] = self.whoosh._delete_by_chunks(chunk_ids_to_delete)
+                    result["tantivy_deleted"] = self.tantivy._delete_by_chunks(chunk_ids_to_delete)
                 except Exception as e:
                     logger.warning(f"Tantivy deduplication failed: {e}")
                     result["errors"].append(f"Tantivy: {e}")
@@ -1477,8 +1525,8 @@ class UnifiedIndexService:
         """Check health of all components."""
         return {
             "qdrant": self.qdrant.health_check() if self.qdrant else {"healthy": False},
-            "whoosh": self.whoosh.get_stats()
-            if self.whoosh
+            "tantivy": self.tantivy.get_stats()
+            if self.tantivy
             else {"error": "not available"},
             "extractor": {
                 "available": self.extractor is not None,
@@ -1526,18 +1574,18 @@ class UnifiedIndexService:
         if not hasattr(self, '_sync_manager'):
             self._sync_manager = SyncManager(
                 qdrant_manager=self.qdrant,
-                whoosh_search=self.whoosh
+                tantivy_search=self.tantivy
             )
         return self._sync_manager.get_health_status()
 
-    def sync_whoosh(self) -> dict:
+    def sync_tantivy(self) -> dict:
         """Sync Tantivy to match Qdrant state."""
         if not hasattr(self, '_sync_manager'):
             self._sync_manager = SyncManager(
                 qdrant_manager=self.qdrant,
-                whoosh_search=self.whoosh
+                tantivy_search=self.tantivy
             )
-        return self._sync_manager.sync_whoosh()
+        return self._sync_manager.sync_tantivy()
 
     def _process_single_document(self, file_path: str) -> IndexedDocument:
         """Process a single document for indexing.
@@ -1695,25 +1743,25 @@ class UnifiedIndexService:
         # Merge all deferred Tantivy segments now that indexing is complete.
         # Disabled optimize due to stack overflow risk with large indices.
         # Users can manually optimize via CLI if needed.
-        # if self.whoosh and hasattr(self.whoosh, '_whoosh'):
+        # if self.tantivy and hasattr(self.tantivy, '_tantivy'):
         #     try:
         #         logger.info("Optimizing Tantivy index (merging deferred segments)...")
-        #         self.whoosh._whoosh.optimize()
+        #         self.tantivy._tantivy.optimize()
         #         logger.info("Tantivy index optimized")
         #     except Exception as opt_e:
         #         logger.warning(f"Tantivy optimize failed (non-fatal): {opt_e}")
-        # elif self.whoosh and hasattr(self.whoosh, 'optimize'):
+        # elif self.tantivy and hasattr(self.tantivy, 'optimize'):
         #     try:
         #         logger.info("Optimizing Tantivy index (merging deferred segments)...")
-        #         self.whoosh.optimize()
+        #         self.tantivy.optimize()
         #         logger.info("Tantivy index optimized")
         #     except Exception as opt_e:
         #         logger.warning(f"Tantivy optimize failed (non-fatal): {opt_e}")
 
         # Sync Tantivy if configured
-        if config.sync_whoosh:
+        if config.sync_tantivy:
             logger.info("Syncing Tantivy index...")
-            self.sync_whoosh()
+            self.sync_tantivy()
 
         # Save error log
         error_log_path = error_logger.save_error_log()
@@ -1737,57 +1785,20 @@ _index_service: Optional[UnifiedIndexService] = None
 
 
 def _load_config_from_settings() -> Optional[IndexConfig]:
-    """Load config from QSettings if available."""
-    if not HAS_QT or QSettings is None:
-        return None
-
-    try:
-        settings = QSettings("umberto_settings.ini", QSettings.Format.IniFormat)
-
-        # Check if settings file exists and has values
-        if settings.status() != QSettings.Status.NoError:
-            return None
-
-        # Only create config if settings exist
-        if not settings.contains("embedding_model"):
-            return None
-
-        config = IndexConfig()
-        config.qdrant_path = settings.value("qdrant_path", "./data/qdrant", type=str)
-        config.whoosh_path = settings.value("whoosh_path", "./data/whoosh", type=str)
-        # Connection settings
-        config.qdrant_connection_mode = settings.value("qdrant_connection_mode", "local", type=str)
-        config.qdrant_url = settings.value("qdrant_url", "http://localhost:6333", type=str)
-        config.qdrant_api_key = settings.value("qdrant_api_key", "", type=str)
-        config.collection_name = settings.value("qdrant_collection", "umberto", type=str) or "umberto"
-        # Embedding settings
-        config.embedding_model = settings.value("embedding_model", config.embedding_model, type=str)
-        # Convert device string to proper value
-        device_raw = settings.value("device", "auto", type=str)
-        config.embedding_device = IndexConfig._normalize_device(device_raw)
-        config.embedding_batch_size = settings.value("batch_size", 0, type=int)
-        config.chunk_size = settings.value("chunk_size", 1024, type=int)
-        config.chunk_overlap = settings.value("chunk_overlap", 100, type=int)
-        config.top_k = settings.value("max_results", 10, type=int)
-        # Slider saves 0-100, need to convert to 0.0-1.0
-        config.semantic_weight = settings.value("semantic_weight", 70, type=int) / 100.0
-
-        return config
-    except Exception as e:
-        logger.warning(f"Failed to load settings: {e}")
-        return None
+    """Load config from settings is not available in Streamlit mode (Qt removed)."""
+    return None
 
 
-def _derive_collection_paths(base_qdrant_path: str, base_whoosh_path: str, collection_name: str) -> tuple:
+def _derive_collection_paths(base_qdrant_path: str, base_tantivy_path: str, collection_name: str) -> tuple:
     """Derive collection-specific storage paths.
 
     Args:
         base_qdrant_path: Base Qdrant path (e.g., "./data/qdrant")
-        base_whoosh_path: Base Tantivy path (e.g., "./data/whoosh")
+        base_tantivy_path: Base Tantivy path (e.g., "./data/tantivy")
         collection_name: Collection name (e.g., "zotero")
 
     Returns:
-        Tuple of (qdrant_path, whoosh_path) for the collection
+        Tuple of (qdrant_path, tantivy_path) for the collection
     """
     from pathlib import Path
     import re
@@ -1797,13 +1808,13 @@ def _derive_collection_paths(base_qdrant_path: str, base_whoosh_path: str, colle
     sanitized = re.sub(r'_+', '_', sanitized).strip('_').lower()
     if not sanitized or sanitized == 'default':
         # Default collection uses base paths
-        return base_qdrant_path, base_whoosh_path
+        return base_qdrant_path, base_tantivy_path
 
     # Derive collection-specific subdirectories
     qdrant_path = str(Path(base_qdrant_path) / sanitized)
-    whoosh_path = str(Path(base_whoosh_path) / sanitized)
+    tantivy_path = str(Path(base_tantivy_path) / sanitized)
 
-    return qdrant_path, whoosh_path
+    return qdrant_path, tantivy_path
 
 
 def get_index_service(config: Optional[IndexConfig] = None, collection_name: Optional[str] = None) -> UnifiedIndexService:
@@ -1822,13 +1833,13 @@ def get_index_service(config: Optional[IndexConfig] = None, collection_name: Opt
             config = _load_config_from_settings()
 
         # Derive collection-specific paths
-        qdrant_path, whoosh_path = _derive_collection_paths(
+        qdrant_path, tantivy_path = _derive_collection_paths(
             config.qdrant_path,
-            config.whoosh_path,
+            config.tantivy_path,
             collection_name
         )
         config.qdrant_path = qdrant_path
-        config.whoosh_path = whoosh_path
+        config.tantivy_path = tantivy_path
         config.collection_name = collection_name
 
         # Force reset to create new service with new collection paths

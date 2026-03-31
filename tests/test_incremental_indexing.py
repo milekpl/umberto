@@ -19,6 +19,16 @@ from pathlib import Path
 from typing import List
 from unittest.mock import patch, MagicMock
 
+try:
+    import qdrant_client  # noqa: F401
+except ImportError:
+    pytest.skip("qdrant_client not installed; skipping incremental indexing tests", allow_module_level=True)
+
+try:
+    import sentence_transformers  # noqa: F401
+except ImportError:
+    pytest.skip("sentence_transformers not installed; skipping incremental indexing tests", allow_module_level=True)
+
 from src.services.index_service import UnifiedIndexService, IndexConfig
 from src.services.checkpoint_manager import CheckpointManager
 from src.services.document_extractor import ExtractedDocument

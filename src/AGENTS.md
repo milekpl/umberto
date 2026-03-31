@@ -17,7 +17,7 @@ Application source code containing core business logic, GUI, CLI, services, and 
 |---------|---------|
 | `cli/` | Command-line interface (see `cli/AGENTS.md`) |
 | `core/` | Core business logic - GPU management, search, document processing (see `core/AGENTS.md`) |
-| `gui/` | PyQt6 GUI application (see `gui/AGENTS.md`) |
+| `gui/` | Streamlit web GUI application (see `gui/AGENTS.md`) |
 | `models/` | Data models and dataclasses (see `models/AGENTS.md`) |
 | `services/` | Business services - indexing, extraction, database (see `services/AGENTS.md`) |
 
@@ -35,7 +35,7 @@ Application source code containing core business logic, GUI, CLI, services, and 
 ### Common Patterns
 - Service layer architecture
 - Dataclass models for data transfer
-- PyQt6 signals for GUI threading
+- Streamlit for reactive web UI management
 
 ## Dependencies
 
@@ -43,7 +43,7 @@ Application source code containing core business logic, GUI, CLI, services, and 
 - All subdirectories are internal dependencies
 
 ### External
-- PyQt6 - GUI
+- Streamlit - Web UI
 - qdrant-client - Vector DB
 - PyTorch - ML/embeddings
 
