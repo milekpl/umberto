@@ -19,8 +19,11 @@ from src.models.errors import (
     ErrorSummary,
     IndexingError,
 )
+from src.config import LOGS_DIR as _LOGS_DIR
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_LOGS_DIR = str(_LOGS_DIR)
 
 
 class ErrorLogger:
@@ -31,7 +34,7 @@ class ErrorLogger:
     optional chunk information, and suggested recovery actions.
     """
 
-    def __init__(self, log_dir: str = "./data/.logs", run_id: str = None):
+    def __init__(self, log_dir: str = _DEFAULT_LOGS_DIR, run_id: str = None):
         """
         Initialize the error logger.
 

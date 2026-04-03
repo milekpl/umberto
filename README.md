@@ -133,6 +133,9 @@ python -m src.cli.commands index --input-dir "C:\Users\ADMIN\Zotero\storage" --n
 # Rebuild keyword search index from existing Qdrant data (no re-embedding)
 python -m src.cli.commands rebuild-keyword
 
+# Remove duplicate chunks by file path
+python -m src.cli.commands deduplicate
+
 # Check index health
 python -m src.cli.commands health
 
@@ -151,6 +154,11 @@ python -m src.cli.commands checkpoint --clear  # Clear all checkpoints
 | `--clear-checkpoints` | Clear checkpoints before starting |
 | `--docker` | Connect to Qdrant in Docker (default) |
 | `--local` | Use local file storage instead of Docker |
+| `--batch-size` | Documents per batch (default: 50) |
+| `--commit-every` | Commit after N documents (default: 50) |
+| `--commit-every-seconds` | Commit after N seconds (default: 60) |
+| `--sync-tantivy` | Sync Tantivy after indexing (default) |
+| `--no-sync-tantivy` | Disable Tantivy sync after indexing |
 | `--verbose` | Enable verbose logging |
 
 ## GUI Usage
@@ -352,7 +360,7 @@ umberto/
 │   │   └── gui_status.py       # GUI integration
 │   ├── services/
 │   │   ├── qdrant_manager.py   # Vector database
-│   │   ├── keyword_search.py   # Whoosh/Lucene
+│   │   ├── keyword_search.py   # Tantivy-based disk keyword search (disk-backed, persistent, local fallback)
 │   │   ├── document_extractor.py
 │   │   └── index_service.py    # Unified indexing
 │   └── gui/

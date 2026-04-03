@@ -41,11 +41,29 @@ from src.models.errors import IndexingError, ErrorPhase, ErrorSeverity
 from src.services.checkpoint_manager import CheckpointManager
 from src.services.error_logger import ErrorLogger
 from src.services.sync_manager import SyncManager
+from src.config import (
+    QDRANT_DIR as _QDRANT_DIR,
+    TANTIVY_BASE_DIR as _TANTIVY_BASE_DIR,
+    CHECKPOINTS_DIR as _CHECKPOINTS_DIR,
+    QDRANT_URL as _QDRANT_URL,
+)
 
 logger = logging.getLogger(__name__)
 
 # Metadata file name
 INDEX_METADATA_FILE = "index_metadata.json"
+
+# Embedding dimensions for well-known models.
+# Used to initialise the Qdrant collection with the right vector size before the
+# model itself is loaded (which is lazy / expensive).
+_KNOWN_EMBEDDING_DIMS: Dict[str, int] = {
+    "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2": 384,
+    "sentence-transformers/all-MiniLM-L6-v2": 384,
+    "BAAI/bge-small-en-v1.5": 384,
+    "BAAI/bge-m3": 1024,
+    "intfloat/multilingual-e5-large": 1024,
+    "jinaai/jina-embeddings-v3": 1024,
+}
 
 
 @dataclass
@@ -53,13 +71,13 @@ class IndexConfig:
     """Configuration for indexing."""
 
     # Paths (configurable)
-    qdrant_path: str = "./data/qdrant"
-    tantivy_path: str = "./data/tantivy"
+    qdrant_path: str = field(default_factory=lambda: str(_QDRANT_DIR))
+    tantivy_path: str = field(default_factory=lambda: str(_TANTIVY_BASE_DIR))
     collection_name: str = "umberto_documents"
 
     # Connection mode: "local", "docker", "cloud"
     qdrant_connection_mode: str = "local"
-    qdrant_url: str = "http://localhost:6333"
+    qdrant_url: str = field(default_factory=lambda: _QDRANT_URL)
     qdrant_api_key: str = ""
 
     # Embedding
@@ -92,21 +110,31 @@ class IndexConfig:
     keyword_weight: float = 0.3
     top_k: int = 10
 
-    whoosh_path: str = "./data/tantivy"
+    whoosh_path: str = ""  # legacy alias for tantivy_path; leave empty to use tantivy_path
 
     def __post_init__(self):
-        """Sync tantivy and whoosh path fields for backward compatibility."""
+        # 1. Legacy whoosh_path → tantivy_path migration.
         if self.whoosh_path:
             self.tantivy_path = self.whoosh_path
-        else:
-            self.whoosh_path = self.tantivy_path
+
+        # 2. Isolate Tantivy index per collection.
+        #    When tantivy_path is still the base default and a real collection name
+        #    has been set, scope the path to a per-collection subdirectory so that
+        #    full-text indices are never shared across collections.
+        if (Path(self.tantivy_path) == _TANTIVY_BASE_DIR
+                and self.collection_name
+                and self.collection_name != "umberto_documents"):
+            self.tantivy_path = str(_TANTIVY_BASE_DIR / self.collection_name)
+
+        # 3. Keep whoosh_path in sync for any legacy readers.
+        self.whoosh_path = self.tantivy_path
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary for JSON serialization."""
         return {
             "qdrant_path": self.qdrant_path,
             "tantivy_path": self.tantivy_path,
-            "whoosh_path": self.whoosh_path,
+            "whoosh_path": self.whoosh_path,  # deprecated alias for tantivy_path; kept for backward-compat
             "embedding_model": self.embedding_model,
             "embedding_device": self.embedding_device,
             "embedding_batch_size": self.embedding_batch_size,
@@ -245,6 +273,15 @@ class UnifiedIndexService:
         self.embedding_dim = 384  # Default, will be updated when model loads
         self._embedding_initialized = False
 
+        # Resolve the correct vector dimension *before* initialising Qdrant so that
+        # any newly-created Qdrant collection gets the right size.
+        # Priority: (1) saved per-collection metadata, (2) known-model table, (3) 384.
+        _saved_meta = self._load_metadata()
+        if _saved_meta and "embedding_dim" in _saved_meta:
+            self.embedding_dim = int(_saved_meta["embedding_dim"])
+        elif self.config.embedding_model in _KNOWN_EMBEDDING_DIMS:
+            self.embedding_dim = _KNOWN_EMBEDDING_DIMS[self.config.embedding_model]
+
         # Initialize other components (embedding is lazy)
         self._init_qdrant()
         self._init_tantivy()
@@ -290,11 +327,9 @@ class UnifiedIndexService:
             from .keyword_search import TantivySearch
 
             self.tantivy = TantivySearch(index_dir=self.config.tantivy_path)
-            self.tantivy = self.tantivy  # Backward compatibility
             logger.info("Tantivy initialized")
         except ImportError as e:
             logger.error(f"Tantivy not available: {e}")
-            self.tantivy = None
             self.tantivy = None
 
     def _init_extractor(self) -> None:
@@ -430,8 +465,7 @@ class UnifiedIndexService:
                 "embedding_dim": self.embedding_dim,
                 "chunk_size": self.config.chunk_size,
                 "chunk_overlap": self.config.chunk_overlap,
-                "qdrant_path": self.config.qdrant_path,
-                "tantivy_path": self.config.tantivy_path,
+                # qdrant_path intentionally omitted: meaningless for Docker users
             }
 
             # Include indexed files tracking if provided
@@ -589,7 +623,7 @@ class UnifiedIndexService:
                     raise
 
     def index_document(
-        self, file_path: str, title: Optional[str] = None
+        self, file_path: str, title: Optional[str] = None, track_metadata: bool = True
     ) -> IndexedDocument:
         """
         Index a single document.
@@ -683,10 +717,11 @@ class UnifiedIndexService:
             if self.tantivy:
                 self.tantivy.add_documents(chunks)
 
-            # 7. Track indexed file and save metadata
-            indexed_files = self._get_indexed_files()
-            indexed_files.add(file_path)
-            self._save_metadata(indexed_files)
+            # 7. Track indexed file and save metadata (skipped in durable batch mode)
+            if track_metadata:
+                indexed_files = self._get_indexed_files()
+                indexed_files.add(file_path)
+                self._save_metadata(indexed_files)
 
             # Update stats
             self._stats.total_documents += 1
@@ -866,6 +901,11 @@ class UnifiedIndexService:
 
             texts = [c["text"] for c in valid_chunks]
             logger.info(f"Processing {len(texts)} valid text chunks")
+
+            # Ensure the embedding model is loaded before encoding
+            self._ensure_embedding_loaded()
+            if not self.embedding_model:
+                raise RuntimeError("Embedding model not initialized")
 
             batch_size = self.config.embedding_batch_size
             all_embeddings = []
@@ -1545,28 +1585,23 @@ class UnifiedIndexService:
 
     # ==================== Durable Indexing Methods ====================
 
+    @property
+    def _checkpoint_manager(self) -> CheckpointManager:
+        if not hasattr(self, '_checkpoint_manager_instance'):
+            cdir = str(_CHECKPOINTS_DIR / self.config.collection_name)
+            self._checkpoint_manager_instance = CheckpointManager(checkpoint_dir=cdir)
+        return self._checkpoint_manager_instance
+
     def save_checkpoint(self, checkpoint: IndexingCheckpoint) -> bool:
         """Save current indexing state to checkpoint."""
-        if not hasattr(self, '_checkpoint_manager'):
-            self._checkpoint_manager = CheckpointManager(
-                checkpoint_dir=f"{self.config.qdrant_path}/.checkpoints"
-            )
         return self._checkpoint_manager.save_checkpoint(checkpoint)
 
     def load_checkpoint(self) -> Optional[IndexingCheckpoint]:
         """Load existing checkpoint if available."""
-        if not hasattr(self, '_checkpoint_manager'):
-            self._checkpoint_manager = CheckpointManager(
-                checkpoint_dir=f"{self.config.qdrant_path}/.checkpoints"
-            )
         return self._checkpoint_manager.load_checkpoint()
 
     def clear_checkpoints(self) -> bool:
         """Delete all checkpoints to start fresh."""
-        if not hasattr(self, '_checkpoint_manager'):
-            self._checkpoint_manager = CheckpointManager(
-                checkpoint_dir=f"{self.config.qdrant_path}/.checkpoints"
-            )
         return self._checkpoint_manager.clear_checkpoints()
 
     def get_index_health(self) -> dict:
@@ -1591,8 +1626,9 @@ class UnifiedIndexService:
         """Process a single document for indexing.
 
         This is a helper method used by index_documents_durable.
+        Metadata tracking is skipped here; the durable loop manages it in bulk.
         """
-        return self.index_document(file_path)
+        return self.index_document(file_path, track_metadata=False)
 
     def index_documents_durable(
         self,
@@ -1654,6 +1690,18 @@ class UnifiedIndexService:
         last_checkpoint_time = time.time()
         docs_since_checkpoint = 0
 
+        # Pre-warm the embedding model once before processing any files.
+        # Without this, the lazy loader triggers on the first document, and on
+        # some safetensors/accelerate configurations the "Materializing weights"
+        # progress bar can appear to repeat if the first encode is slow.
+        if not self.config.skip_embedding:
+            self._ensure_embedding_loaded()
+
+        # Load the current indexed-file set ONCE into memory.  Updating this
+        # set in-memory and flushing only at checkpoint boundaries avoids the
+        # O(n²) pattern of reading+writing a growing JSON file after each doc.
+        _tracked_indexed_files: set = self._get_indexed_files()
+
         # Process files
         for i in range(start_index, len(files_to_index)):
             file_path = files_to_index[i]
@@ -1665,10 +1713,8 @@ class UnifiedIndexService:
                 if result.success:
                     checkpoint.stats.successful_files += 1
 
-                    # Track indexed file for fast --new-only filtering
-                    indexed_files = self._get_indexed_files()
-                    indexed_files.add(file_path)
-                    self._save_metadata(indexed_files)
+                    # Track indexed file in memory (flushed to disk at checkpoints)
+                    _tracked_indexed_files.add(file_path)
 
                     checkpoint.indexed_documents.append(IndexedDocumentInfo(
                         doc_id=result.doc_id,
@@ -1730,6 +1776,8 @@ class UnifiedIndexService:
 
             if should_checkpoint:
                 checkpoint.last_checkpoint_at = datetime.now().isoformat()
+                # Flush the in-memory indexed-files set to disk at each checkpoint
+                self._save_metadata(_tracked_indexed_files)
                 self.save_checkpoint(checkpoint)
                 logger.info(f"Checkpoint saved at {i + 1}/{len(files_to_index)} files")
                 last_checkpoint_time = time.time()
@@ -1738,6 +1786,8 @@ class UnifiedIndexService:
         # Final checkpoint
         checkpoint.status = "completed"
         checkpoint.last_checkpoint_at = datetime.now().isoformat()
+        # Final flush of the in-memory indexed-files set
+        self._save_metadata(_tracked_indexed_files)
         self.save_checkpoint(checkpoint)
 
         # Merge all deferred Tantivy segments now that indexing is complete.

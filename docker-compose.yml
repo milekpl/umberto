@@ -1,53 +1,93 @@
-# Docker Compose configuration for Umberto
-# Run with: docker-compose up -d
+# Umberto — Docker Compose for server / NAS installs
+#
+# Starts three services:
+#   qdrant    — vector database
+#   worker    — background indexing worker
+#   ui        — Streamlit web interface  ->  http://localhost:8501
+#
+# Quick start:
+#   docker compose up -d          # start all services in background
+#   docker compose logs -f        # follow logs
+#   docker compose down           # stop (data is preserved in volumes)
+#   docker compose down -v        # stop AND delete all data
+#
+# Source folder mounts:
+#   Add bind mounts under the worker and ui services so the app can index
+#   and serve files from your own directories, e.g.:
+#     volumes:
+#       - umberto_data:/data
+#       - /home/user/Documents:/sources/Documents:ro
+#       - /mnt/nas/library:/sources/library:ro
+#
+# Data directory override (.env file):
+#   UMBERTO_DATA_DIR=/mnt/nas/umberto   # overrides the default /data mount
 
 services:
-  # Qdrant Vector Database
+
   qdrant:
     image: qdrant/qdrant:v1.16.3
     container_name: umberto-qdrant
+    restart: unless-stopped
     ports:
       - "6333:6333"   # REST API
       - "6334:6334"   # gRPC API
     volumes:
-      - qdrant_data:/qdrant/storage
+      - qdrant_storage:/qdrant/storage
     environment:
-      # Qdrant configuration
-      - QDRANT__SERVICE__API_GRPC_PORT=6334
-      - QDRANT__SERVICE__HTTP_PORT=6333
-      # Performance tuning for 10K documents (~2M vectors)
-      - QDRANT__STORAGE__ PERFORMANCE_MAX_SNAPSHOT=3
-      - QDRANT__STORAGE__ PERFORMANCE_SNAPSHOT_RATE=1000
+      QDRANT__SERVICE__HTTP_PORT: "6333"
+      QDRANT__SERVICE__API_GRPC_PORT: "6334"
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:6333/dashboard"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      test: ["CMD-SHELL", "wget -qO- http://localhost:6333/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
       start_period: 10s
-    restart: unless-stopped
 
-  # Optional: Web API for browser access
-  # umberto-web:
-  #   build: ./web_api
-  #   container_name: umberto-web
-  #   ports:
-  #     - "8000:8000"
-  #   environment:
-  #     - QDRANT_URL=http://qdrant:6333
-  #     - WHOOSH_PATH=/data/whoosh
-  #     - EMBEDDING_MODEL=sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
-  #   volumes:
-  #     - ./data:/data
-  #   depends_on:
-  #     qdrant:
-  #       condition: service_healthy
-  #   restart: unless-stopped
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: umberto:latest
+    container_name: umberto-worker
+    restart: unless-stopped
+    command: python -m src.worker.indexing_worker
+    environment:
+      UMBERTO_DATA_DIR: /data
+      QDRANT_URL: http://qdrant:6333
+    volumes:
+      - umberto_data:/data
+      # Add source folder mounts here (read-only):
+      # - /home/user/Documents:/sources/Documents:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+  ui:
+    image: umberto:latest
+    container_name: umberto-ui
+    restart: unless-stopped
+    command: >
+      python -m streamlit run src/gui/streamlit_app.py
+      --server.port 8501
+      --server.address 0.0.0.0
+      --server.headless true
+    environment:
+      UMBERTO_DATA_DIR: /data
+      QDRANT_URL: http://qdrant:6333
+    ports:
+      - "8501:8501"
+    volumes:
+      - umberto_data:/data
+      # Mirror source folder mounts from worker so previews work:
+      # - /home/user/Documents:/sources/Documents:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
 
 volumes:
-  qdrant_data:
-    driver: local
+  qdrant_storage:
+  umberto_data:
 
-# Networks for inter-container communication
 networks:
   default:
     name: umberto-network

@@ -10,6 +10,10 @@ from datetime import datetime
 from typing import List, Optional
 import uuid
 import json
+from src.config import CHECKPOINTS_DIR as _CHECKPOINTS_DIR, LOGS_DIR as _LOGS_DIR
+
+_DEFAULT_CHECKPOINT_DIR = str(_CHECKPOINTS_DIR)
+_DEFAULT_LOGS_DIR = str(_LOGS_DIR)
 
 
 @dataclass
@@ -18,11 +22,11 @@ class CheckpointConfig:
 
     commit_every_documents: int = 50
     commit_every_seconds: int = 60
-    checkpoint_dir: str = "./data/.checkpoints"
+    checkpoint_dir: str = _DEFAULT_CHECKPOINT_DIR
     skip_errors: bool = True
     max_retries: int = 1
     sync_tantivy: bool = True
-    error_log_path: str = "./data/.logs"
+    error_log_path: str = _DEFAULT_LOGS_DIR
     verbose: bool = False
 
     def to_dict(self) -> dict:

@@ -46,6 +46,10 @@ mypy>=1.4.0
 # === Web UI ===
 streamlit>=1.30.0
 
+# === Background Indexing Worker ===
+# Windows service support (optional — only needed for "install as service" feature)
+pywin32>=306; sys_platform == "win32"
+
 # === GPU Support (PyTorch with CUDA) ===
 # Install separately based on your CUDA version:
 # CUDA 11.8: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118

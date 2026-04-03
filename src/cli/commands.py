@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from src.services.index_service import UnifiedIndexService, IndexConfig
 from src.models.checkpoint import CheckpointConfig
+from src.config import LOGS_DIR as _LOGS_DIR
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -128,7 +129,7 @@ def cmd_index(args) -> int:
             sync_tantivy=args.sync_tantivy,
             verbose=args.verbose,
             checkpoint_dir=os.path.join(index_service.config.qdrant_path, ".checkpoints"),
-            error_log_path="./data/.logs"
+            error_log_path=str(_LOGS_DIR)
         )
 
         # Handle checkpoint options

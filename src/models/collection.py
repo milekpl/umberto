@@ -49,12 +49,6 @@ class Collection:
         return self.is_default or self.name.lower() == "default"
 
     @property
-    def qdrant_collection_name(self) -> str:
-        """Get the Qdrant collection name for this collection."""
-        sanitized = _sanitize_name(self.name)
-        return f"umberto_{sanitized}" if sanitized else "umberto_default"
-
-    @property
     def tantivy_index_name(self) -> str:
         """Get the Tantivy index name for this collection."""
         return _sanitize_name(self.name) or "default"

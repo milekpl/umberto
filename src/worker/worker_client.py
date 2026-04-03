@@ -1,0 +1,218 @@
+"""
+Worker Client — thin client used by the Streamlit GUI and CLI to interact
+with the Umberto Indexing Worker.
+
+The worker is a separate long-running process.  Communication happens via
+two JSON files in the data/ directory:
+
+  data/indexing_jobs.json   — job queue  (client writes, worker reads/updates)
+  data/worker_status.json   — live status (worker writes, client reads)
+  data/.worker.lock         — PID file    (worker owns, client checks)
+
+All operations are non-blocking from the caller's perspective.
+"""
+
+import os
+import sys
+import json
+import subprocess
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Optional
+
+# Resolve project root regardless of cwd
+_HERE = Path(__file__).resolve()
+_PROJECT_ROOT = _HERE.parents[2]  # src/worker -> src -> project_root
+
+_WORKER_SCRIPT = _HERE.parent / "indexing_worker.py"
+
+from src.config import JOBS_FILE as _JOBS_FILE, STATUS_FILE as _STATUS_FILE, LOCK_FILE as _LOCK_FILE
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+def submit_job(
+    collection: str,
+    input_dir: str,
+    *,
+    new_only: bool = True,
+    resume: bool = True,
+    batch_size: int = 50,
+) -> str:
+    """
+    Add an indexing job to the queue.
+
+    Returns the new job_id (UUID string).
+    """
+    _ensure_jobs_file()
+    job_id = str(uuid.uuid4())
+    job = {
+        "job_id": job_id,
+        "collection": collection,
+        "input_dir": input_dir,
+        "options": {
+            "new_only": new_only,
+            "resume": resume,
+            "batch_size": batch_size,
+        },
+        "submitted_at": _now_iso(),
+        "status": "pending",
+        "completed_at": None,
+    }
+    data = _read_jobs()
+    data["jobs"].append(job)
+    _write_jobs(data)
+    return job_id
+
+
+def get_status() -> dict:
+    """
+    Read the latest worker status.
+
+    Returns a dict with keys:
+        worker_pid, state, current_job_id, progress, last_updated, last_error, cancel_requested
+    Returns a default "not running" dict if the status file does not exist.
+    """
+    try:
+        with open(_STATUS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {
+            "worker_pid": None,
+            "state": "not_running",
+            "current_job_id": None,
+            "progress": {"indexed": 0, "total": 0, "failed": 0},
+            "last_updated": None,
+            "last_error": None,
+            "cancel_requested": False,
+        }
+
+
+def is_worker_running() -> bool:
+    """
+    Return True if the worker process is alive (PID lock file exists and PID is live).
+    """
+    if not _LOCK_FILE.exists():
+        return False
+    try:
+        pid = int(_LOCK_FILE.read_text().strip())
+        return _pid_is_alive(pid)
+    except (OSError, ValueError):
+        return False
+
+
+def ensure_worker_running() -> Optional[subprocess.Popen]:
+    """
+    Start the worker as a subprocess if it is not already running.
+
+    Returns the Popen object if a new process was launched, else None.
+    The subprocess is detached so it survives the parent (GUI) process.
+    """
+    if is_worker_running():
+        return None
+
+    python = sys.executable
+    cmd = [python, str(_WORKER_SCRIPT)]
+
+    kwargs: dict = {
+        "cwd": str(_PROJECT_ROOT),
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+
+    if sys.platform == "win32":
+        # CREATE_NEW_PROCESS_GROUP + DETACHED_PROCESS so the child survives
+        # the parent terminal/Streamlit process closing.
+        CREATE_NEW_PROCESS_GROUP = 0x00000200
+        DETACHED_PROCESS = 0x00000008
+        kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+    else:
+        # On POSIX, start_new_session=True detaches from the parent's process group.
+        kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(cmd, **kwargs)
+    return proc
+
+
+def cancel_current_job() -> bool:
+    """
+    Cancel the currently running (or next pending) job.
+
+    Marks the job as 'cancelled' in the queue file so the worker's
+    progress_callback will raise KeyboardInterrupt on the next tick.
+
+    Returns True if a job was found and marked.
+    """
+    data = _read_jobs()
+    found = False
+    for j in data["jobs"]:
+        if j["status"] in ("running", "pending"):
+            j["status"] = "cancelled"
+            j["completed_at"] = _now_iso()
+            found = True
+            break
+    if found:
+        _write_jobs(data)
+    return found
+
+
+def get_job(job_id: str) -> Optional[dict]:
+    """Return the job dict for *job_id*, or None if not found."""
+    data = _read_jobs()
+    for j in data["jobs"]:
+        if j["job_id"] == job_id:
+            return j
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _ensure_jobs_file() -> None:
+    if not _JOBS_FILE.exists():
+        _DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _write_jobs({"version": 1, "jobs": []})
+
+
+def _read_jobs() -> dict:
+    try:
+        with open(_JOBS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {"version": 1, "jobs": []}
+
+
+def _write_jobs(data: dict) -> None:
+    """Atomic write of jobs file."""
+    tmp = _JOBS_FILE.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, _JOBS_FILE)
+
+
+def _pid_is_alive(pid: int) -> bool:
+    try:
+        import psutil
+        if not psutil.pid_exists(pid):
+            return False
+        try:
+            proc = psutil.Process(pid)
+            cmdline = " ".join(proc.cmdline())
+            return "indexing_worker" in cmdline
+        except (psutil.AccessDenied, psutil.NoSuchProcess, psutil.ZombieProcess):
+            # Cannot inspect cmdline — conservatively assume it is still our worker
+            return True
+    except ImportError:
+        try:
+            os.kill(pid, 0)
+            return True
+        except (OSError, ProcessLookupError):
+            return False

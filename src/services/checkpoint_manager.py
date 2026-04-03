@@ -13,14 +13,17 @@ from datetime import datetime
 from typing import List, Optional
 
 from src.models.checkpoint import IndexingCheckpoint
+from src.config import CHECKPOINTS_DIR as _CHECKPOINTS_DIR
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_CHECKPOINTS_DIR = str(_CHECKPOINTS_DIR)
 
 
 class CheckpointManager:
     """Manages indexing checkpoints for durable indexing operations."""
 
-    def __init__(self, checkpoint_dir: str = "./data/.checkpoints"):
+    def __init__(self, checkpoint_dir: str = _DEFAULT_CHECKPOINTS_DIR):
         """
         Initialize the CheckpointManager.
 

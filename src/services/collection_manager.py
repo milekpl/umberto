@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 from typing import List, Optional
 from ..models.collection import Collection
+from src.config import COLLECTIONS_FILE as _DEFAULT_COLLECTIONS_FILE
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +19,7 @@ class CollectionManager:
     Manages document collections with CRUD operations and persistence.
     """
 
-    DEFAULT_COLLECTIONS_FILE = "data/collections.json"
+    DEFAULT_COLLECTIONS_FILE = str(_DEFAULT_COLLECTIONS_FILE)
 
     def __init__(self, settings_path: Optional[str] = None):
         """

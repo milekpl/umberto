@@ -20,8 +20,11 @@ from dataclasses import dataclass
 import logging
 import json
 import os
+from src.config import TANTIVY_BASE_DIR as _TANTIVY_BASE_DIR
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_TANTIVY_DIR = str(_TANTIVY_BASE_DIR)
 
 
 @dataclass
@@ -49,7 +52,7 @@ class TantivySearch:
 
     def __init__(
         self,
-        index_dir: str = "./data/tantivy_index",
+        index_dir: str = _DEFAULT_TANTIVY_DIR,
     ):
         self.index_dir = Path(index_dir)
         self.index_dir.mkdir(parents=True, exist_ok=True)

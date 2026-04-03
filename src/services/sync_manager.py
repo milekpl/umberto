@@ -9,8 +9,11 @@ import json
 import logging
 from pathlib import Path
 from typing import List, Dict, Optional, Any
+from src.config import INDEX_STATE_DIR as _INDEX_STATE_DIR
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_REGISTRY_PATH = str(_INDEX_STATE_DIR / "indexed_documents.json")
 
 
 class SyncManager:
@@ -25,7 +28,7 @@ class SyncManager:
         self,
         qdrant_manager,
         tantivy_search,
-        registry_path: str = "./data/.index_state/indexed_documents.json"
+        registry_path: str = _DEFAULT_REGISTRY_PATH
     ):
         """
         Initialize SyncManager.

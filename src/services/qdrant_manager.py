@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Any
 from dataclasses import dataclass, asdict
 import logging
+from src.config import QDRANT_DIR as _QDRANT_DIR
 
 logger = logging.getLogger(__name__)
+
+_DEFAULT_QDRANT_DIR = str(_QDRANT_DIR)
 
 
 @dataclass
@@ -511,7 +514,7 @@ class LocalQdrantManager(QdrantManager):
 
     def __init__(
         self,
-        data_dir: str = "./data/qdrant",
+        data_dir: str = _DEFAULT_QDRANT_DIR,
         collection_name: str = "umberto",
         vector_size: int = 384,
         connection_mode: str = "local",
@@ -568,7 +571,7 @@ _qdrant_manager: Optional[LocalQdrantManager] = None
 
 
 def get_qdrant_manager(
-    data_dir: str = "./data/qdrant",
+    data_dir: str = _DEFAULT_QDRANT_DIR,
     collection_name: str = "umberto",
     vector_size: int = 384,
     connection_mode: str = "local",

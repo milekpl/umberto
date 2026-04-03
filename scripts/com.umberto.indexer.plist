@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+Umberto Indexing Worker — macOS launchd user agent
+
+INSTALLATION (no root needed — user-level LaunchAgent):
+
+  1. Edit the paths in <ProgramArguments> and <WorkingDirectory> below.
+     Replace /path/to/umberto with your actual project directory.
+  2. Copy this plist to ~/Library/LaunchAgents/:
+       cp scripts/com.umberto.indexer.plist ~/Library/LaunchAgents/
+  3. Load it:
+       launchctl load ~/Library/LaunchAgents/com.umberto.indexer.plist
+  4. Check status:
+       launchctl list | grep umberto
+  5. View logs:
+       tail -f ~/Library/Logs/umberto_worker.log
+
+  Or run the convenience script:
+       bash scripts/install_service_macos.sh
+
+REMOVAL:
+  launchctl unload ~/Library/LaunchAgents/com.umberto.indexer.plist
+  rm ~/Library/LaunchAgents/com.umberto.indexer.plist
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.umberto.indexer</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/path/to/umberto/.venv/bin/python</string>
+        <string>/path/to/umberto/src/worker/indexing_worker.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/path/to/umberto</string>
+
+    <!-- Start automatically when the user logs in -->
+    <key>RunAtLoad</key>
+    <true/>
+
+    <!-- Restart automatically if the worker exits unexpectedly -->
+    <key>KeepAlive</key>
+    <true/>
+
+    <!-- Log files (created automatically) -->
+    <key>StandardOutPath</key>
+    <string>/Users/YOUR_USER/Library/Logs/umberto_worker.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/YOUR_USER/Library/Logs/umberto_worker.log</string>
+
+    <!-- Throttle rapid restart loops (seconds between restarts) -->
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+</dict>
+</plist>

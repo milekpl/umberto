@@ -10,6 +10,7 @@ import os
 import sys
 import logging
 from pathlib import Path
+from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +23,28 @@ ICON_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path
 from src.services.index_service import UnifiedIndexService, IndexConfig
 from src.services.collection_manager import CollectionManager
 from src.models.collection import Collection
+import json
+from src.worker import worker_client
+from src.config import (
+    INDEX_METADATA_DIR as _INDEX_METADATA_DIR,
+    APP_DATA_DIR as _APP_DATA_DIR,
+    SETTINGS_FILE as _SETTINGS_FILE,
+    QDRANT_URL as _QDRANT_URL,
+    CONFIGURED_SENTINEL as _CONFIGURED_SENTINEL,
+    save_data_dir as _save_data_dir,
+    save_qdrant_url as _save_qdrant_url,
+)
+
+# Models offered in the UI; the empty string means "use the global default".
+_AVAILABLE_MODELS: list[tuple[str, str]] = [
+    ("", "Default (paraphrase-multilingual-MiniLM-L12-v2, 384d)"),
+    ("sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2", "MiniLM-L12-v2 — 384d, fast, multilingual"),
+    ("BAAI/bge-small-en-v1.5", "BGE-small — 384d, fast, English"),
+    ("BAAI/bge-m3", "BGE-M3 — 1024d, best quality, multilingual"),
+    ("intfloat/multilingual-e5-large", "E5-large — 1024d, high quality, multilingual"),
+]
+_MODEL_VALUES: list[str] = [v for v, _ in _AVAILABLE_MODELS]
+_MODEL_LABELS: dict[str, str] = {v: lbl for v, lbl in _AVAILABLE_MODELS}
 
 # Page config
 st.set_page_config(
@@ -42,13 +65,20 @@ def _get_collection_manager() -> CollectionManager:
 
 
 @st.cache_resource
-def _get_index_service(collection_name: str, use_docker: bool) -> UnifiedIndexService:
-    """One instance per (collection_name, use_docker) pair, reused across reruns."""
-    config = IndexConfig()
-    config.collection_name = collection_name
-    config.qdrant_connection_mode = "docker" if use_docker else "local"
+def _get_index_service(collection_name: str, embedding_model: Optional[str] = None) -> UnifiedIndexService:
+    """One cached instance per (collection_name, embedding_model) pair."""
+    config = IndexConfig(collection_name=collection_name)
+    config.qdrant_connection_mode = "docker"
+    if embedding_model:
+        config.embedding_model = embedding_model
     config.skip_embedding = False
     return UnifiedIndexService(config)
+
+
+def _collection_index_service(name: str) -> UnifiedIndexService:
+    """Return the cached index service for a collection, respecting its embedding model."""
+    col = _get_collection_manager().get_collection(name)
+    return _get_index_service(name, embedding_model=col.embedding_model if col else None)
 
 
 @st.cache_data(ttl=30)
@@ -59,7 +89,12 @@ def _get_collections_list() -> list:
 
 @st.cache_data(ttl=30)
 def _get_active_collection() -> str:
-    return _get_collection_manager().get_active_collection_name() or "umberto"
+    mgr = _get_collection_manager()
+    name = mgr.get_active_collection_name()
+    if not name:
+        cols = mgr.get_collections_list()
+        name = cols[0] if cols else ""
+    return name
 
 
 @st.cache_data(ttl=60)
@@ -90,6 +125,320 @@ _PAGE_SIZE = 10
 
 
 # ---------------------------------------------------------------------------
+# First-run wizard
+# ---------------------------------------------------------------------------
+
+def _test_qdrant(url: str) -> tuple[bool, str]:
+    """Try to reach Qdrant at *url*. Returns (ok, message)."""
+    try:
+        from qdrant_client import QdrantClient
+        client = QdrantClient(url=url, timeout=5)
+        client.get_collections()
+        return True, f"Connected to Qdrant at {url}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _wizard() -> None:
+    """Full-screen first-run setup wizard. Calls st.stop() so the main UI
+    does not render until setup is complete (or explicitly skipped)."""
+
+    step = st.session_state.get("_wizard_step", 1)
+
+    # Header
+    st.title("Welcome to Umberto")
+    st.caption("Let's get you set up. This only takes a minute.")
+
+    # Skip link — top right
+    _, _skip_col = st.columns([6, 1])
+    with _skip_col:
+        if st.button("Skip setup", key="_wizard_skip"):
+            _CONFIGURED_SENTINEL.parent.mkdir(parents=True, exist_ok=True)
+            _CONFIGURED_SENTINEL.write_text("skipped", encoding="utf-8")
+            st.rerun()
+
+    st.divider()
+
+    # Progress indicator
+    _labels = ["Data directory", "Qdrant", "Collection", "Done"]
+    _cols = st.columns(4)
+    for _i, (_col, _lbl) in enumerate(zip(_cols, _labels), start=1):
+        with _col:
+            if _i < step:
+                st.markdown(f":white_check_mark: **{_lbl}**")
+            elif _i == step:
+                st.markdown(f":large_blue_circle: **{_lbl}**")
+            else:
+                st.markdown(f":white_circle: {_lbl}")
+
+    st.divider()
+
+    # ------------------------------------------------------------------
+    # Step 1 — Data directory
+    # ------------------------------------------------------------------
+    if step == 1:
+        st.subheader("Step 1 — Data directory")
+        st.markdown(
+            "All indices, collections, and worker state will be stored here. "
+            "Change the path if your default drive has limited space."
+        )
+        _dir_input = st.text_input(
+            "Data directory",
+            value=str(_APP_DATA_DIR),
+            help="Must be an absolute path.",
+            key="_wiz_data_dir",
+        )
+        if st.button("Confirm", type="primary", key="_wiz_step1_ok"):
+            _p = Path(_dir_input.strip())
+            if not _p.is_absolute():
+                st.error("Path must be absolute.")
+            else:
+                if str(_p) != str(_APP_DATA_DIR):
+                    _save_data_dir(_p)
+                    st.success(f"Saved. **Restart the app** to apply `{_p}`, then re-run setup.")
+                    st.info(
+                        "Run the migration script if you have existing data:\n\n"
+                        "```\n.venv\\Scripts\\python scripts/migrate_data_dir.py --confirm\n```"
+                    )
+                    st.stop()
+                else:
+                    st.session_state["_wizard_step"] = 2
+                    st.rerun()
+
+    # ------------------------------------------------------------------
+    # Step 2 — Qdrant connection
+    # ------------------------------------------------------------------
+    elif step == 2:
+        st.subheader("Step 2 — Qdrant connection")
+        st.markdown(
+            "Umberto requires a running [Qdrant](https://qdrant.tech) instance. "
+            "If you used the installer, it's already running."
+        )
+        _url_input = st.text_input(
+            "Qdrant URL",
+            value=_QDRANT_URL,
+            key="_wiz_qdrant_url",
+        )
+        _c1, _c2 = st.columns([2, 5])
+        with _c1:
+            if st.button("Test connection", key="_wiz_test_qdrant"):
+                with st.spinner("Connecting..."):
+                    _ok, _msg = _test_qdrant(_url_input.strip())
+                st.session_state["_wiz_qdrant_ok"] = _ok
+                st.session_state["_wiz_qdrant_msg"] = _msg
+
+        _qdrant_ok = st.session_state.get("_wiz_qdrant_ok")
+        _qdrant_msg = st.session_state.get("_wiz_qdrant_msg", "")
+        if _qdrant_ok is True:
+            st.success(_qdrant_msg)
+        elif _qdrant_ok is False:
+            st.error(f"Could not connect: {_qdrant_msg}")
+            with st.expander("How to start Qdrant"):
+                st.code(
+                    "docker run -d --name umberto-qdrant \\\n"
+                    "  -p 6333:6333 \\\n"
+                    "  -v umberto-qdrant-storage:/qdrant/storage \\\n"
+                    "  --restart always \\\n"
+                    "  qdrant/qdrant",
+                    language="bash",
+                )
+
+        _back, _next = st.columns([1, 6])
+        with _back:
+            if st.button("Back", key="_wiz_step2_back"):
+                st.session_state["_wizard_step"] = 1
+                st.rerun()
+        with _next:
+            if st.button(
+                "Continue",
+                type="primary",
+                key="_wiz_step2_ok",
+                disabled=not _qdrant_ok,
+            ):
+                if _url_input.strip() != _QDRANT_URL:
+                    _save_qdrant_url(_url_input.strip())
+                st.session_state["_wizard_step"] = 3
+                st.rerun()
+
+        st.caption("You can also click Skip setup (top right) and configure Qdrant later in Settings.")
+
+    # ------------------------------------------------------------------
+    # Step 3 — First collection
+    # ------------------------------------------------------------------
+    elif step == 3:
+        st.subheader("Step 3 — Create your first collection")
+        st.markdown("A collection groups documents that share an embedding model and Qdrant namespace.")
+
+        _mgr = _get_collection_manager()
+        _existing = _mgr.get_collections_list()
+
+        if _existing:
+            st.info(f"Collections already exist: {', '.join(_existing)}. You can add another or continue.")
+
+        _name = st.text_input("Collection name", placeholder="e.g. Zotero", key="_wiz_col_name")
+        _desc = st.text_input("Description (optional)", key="_wiz_col_desc")
+        _src  = st.text_input(
+            "Source folder",
+            placeholder="C:\\Users\\You\\Documents",
+            help="The folder Umberto will index. You can change this later.",
+            key="_wiz_col_src",
+        )
+        _model_val = st.selectbox(
+            "Embedding model",
+            options=_MODEL_VALUES,
+            format_func=lambda v: _MODEL_LABELS.get(v, v or "Default"),
+            key="_wiz_col_model",
+        )
+
+        _back2, _create, _skip_col2 = st.columns([1, 2, 4])
+        with _back2:
+            if st.button("Back", key="_wiz_step3_back"):
+                st.session_state["_wizard_step"] = 2
+                st.rerun()
+        with _create:
+            if st.button("Create collection", type="primary", key="_wiz_step3_create"):
+                if not _name:
+                    st.error("Please enter a collection name.")
+                else:
+                    _col = Collection(
+                        name=_name,
+                        description=_desc or "",
+                        embedding_model=_model_val or None,
+                        source_folders=[_src] if _src else [],
+                    )
+                    _mgr.add_collection(_col)
+                    _get_all_collections.clear()
+                    _get_collections_list.clear()
+                    st.session_state["_wizard_new_collection"] = _name
+                    st.session_state["_wizard_step"] = 4
+                    st.rerun()
+        with _skip_col2:
+            if st.button("Skip — I'll create collections later", key="_wiz_step3_skip"):
+                st.session_state["_wizard_step"] = 4
+                st.rerun()
+
+    # ------------------------------------------------------------------
+    # Step 4 — Start indexing + finish
+    # ------------------------------------------------------------------
+    elif step == 4:
+        st.subheader("Step 4 — Start indexing")
+        _new_col = st.session_state.get("_wizard_new_collection")
+
+        if _new_col:
+            st.success(f"Collection **{_new_col}** created.")
+            _col_obj = _get_collection_manager().get_collection(_new_col)
+            _src_hint = (
+                _col_obj.source_folders[0]
+                if _col_obj and _col_obj.source_folders
+                else ""
+            )
+            st.markdown(
+                "The background worker will index your documents. "
+                "You can start it now or come back later via the sidebar."
+            )
+            _idx_dir = st.text_input(
+                "Directory to index",
+                value=_src_hint,
+                key="_wiz_idx_dir",
+            )
+            if st.button("Start indexing now", key="_wiz_start_indexing"):
+                if not _idx_dir or not os.path.exists(_idx_dir):
+                    st.error("Directory not found.")
+                else:
+                    worker_client.submit_job(
+                        collection=_new_col,
+                        input_dir=_idx_dir,
+                        new_only=True,
+                        resume=True,
+                    )
+                    worker_client.ensure_worker_running()
+                    st.success("Indexing started! You can monitor progress in the sidebar.")
+        else:
+            st.info("No collection was created. You can create one in the Collections tab.")
+
+        st.divider()
+        if st.button("Finish setup", type="primary", key="_wiz_finish"):
+            _CONFIGURED_SENTINEL.parent.mkdir(parents=True, exist_ok=True)
+            _CONFIGURED_SENTINEL.write_text("configured", encoding="utf-8")
+            # Clear caches so the main app picks up the new collection
+            _get_all_collections.clear()
+            _get_collections_list.clear()
+            _get_active_collection.clear()
+            st.rerun()
+
+
+# ---------------------------------------------------------------------------
+# Run wizard on first launch; fall through to main UI once configured
+# ---------------------------------------------------------------------------
+
+if not _CONFIGURED_SENTINEL.exists():
+    _wizard()
+    st.stop()
+
+
+# ---------------------------------------------------------------------------
+# Worker status panel — isolated fragment so it auto-refreshes without
+# blocking the UI thread or triggering a costly full-page rerun.
+# ---------------------------------------------------------------------------
+
+@st.fragment(run_every=5)
+def _worker_status_panel(collection: str) -> None:
+    """Renders status badge, Start Indexing, and Cancel. Reruns every 5 s.
+
+    Must be called inside a ``with st.sidebar:`` block.
+    """
+    # Read widget values from session_state (set by widgets rendered outside)
+    in_dir: str = st.session_state.get("input_dir", "")
+    n_only: bool = st.session_state.get("_new_only", True)
+    rsm: bool = st.session_state.get("_resume", True)
+
+    _wstatus = worker_client.get_status()
+    _wstate = _wstatus.get("state", "not_running")
+    _wprogress = _wstatus.get("progress", {})
+
+    if _wstate == "running":
+        _idx = _wprogress.get("indexed", 0)
+        _tot = _wprogress.get("total", 0)
+        _fail = _wprogress.get("failed", 0)
+        _pct = (_idx / _tot) if _tot > 0 else 0.0
+        st.progress(_pct, text=f"Indexing\u2026 {_idx}/{_tot} files")
+        if _fail:
+            st.caption(f"{_fail} failed")
+        if st.button("Cancel", key="cancel_indexing"):
+            worker_client.cancel_current_job()
+            st.rerun()
+    elif _wstate == "error":
+        _err = _wstatus.get("last_error", "unknown error")
+        st.error(f"Worker error: {_err}")
+    elif _wstate == "idle":
+        st.caption("\u25cf Worker idle \u2014 ready for jobs")
+    else:
+        if worker_client.is_worker_running():
+            st.caption("\u27f3 Worker starting\u2026")
+        else:
+            st.caption("\u25cb Worker not running \u2014 will start on demand")
+
+    _col_r, _col_btn = st.columns([3, 1])
+    with _col_btn:
+        if st.button("\u21ba", key="refresh_worker_status", help="Refresh worker status"):
+            st.rerun()
+
+    if st.button("Start Indexing", type="primary", disabled=not in_dir):
+        if not os.path.exists(in_dir):
+            st.error("Directory not found")
+        else:
+            worker_client.submit_job(
+                collection=collection,
+                input_dir=in_dir,
+                new_only=n_only,
+                resume=rsm,
+            )
+            worker_client.ensure_worker_running()
+            st.success("Indexing job queued.")
+            st.rerun(scope="app")
+
+
+# ---------------------------------------------------------------------------
 # Sidebar
 # ---------------------------------------------------------------------------
 
@@ -111,27 +460,39 @@ if selected_collection != active_collection:
 
 st.sidebar.divider()
 
+# ---------------------------------------------------------------------------
 # Indexing section in sidebar
+# ---------------------------------------------------------------------------
+
 st.sidebar.subheader("Index Documents")
+
+# Pre-fill the input dir from the collection's first configured source folder
+_active_col_obj = collection_manager.get_collection(selected_collection)
+_default_input_dir = (
+    _active_col_obj.source_folders[0]
+    if _active_col_obj and _active_col_obj.source_folders
+    else ""
+)
+
+# Preserve user's typed path across reruns; reset only when the collection changes
+if st.session_state.get("_input_dir_collection") != selected_collection:
+    st.session_state["_input_dir_collection"] = selected_collection
+    st.session_state["input_dir"] = _default_input_dir
 
 input_dir = st.sidebar.text_input(
     "Input Directory",
-    value="",
+    key="input_dir",
     placeholder="C:\\Users\\Admin\\Zotero\\storage"
 )
 
 col1, col2 = st.sidebar.columns(2)
 with col1:
-    new_only = st.checkbox("New only", value=True)
+    st.checkbox("New only", value=True, key="_new_only")
 with col2:
-    resume = st.checkbox("Resume", value=False)
+    st.checkbox("Resume", value=True, key="_resume")
 
-if st.sidebar.button("Start Indexing", type="primary", disabled=not input_dir):
-    if not os.path.exists(input_dir):
-        st.sidebar.error("Directory not found")
-    else:
-        st.sidebar.info(f"Indexing {input_dir}...")
-        st.sidebar.warning("Use CLI for large indexing jobs")
+with st.sidebar:
+    _worker_status_panel(collection=selected_collection)
 
 if st.sidebar.button("↺ Reload Search Engine"):
     _get_index_service.clear()
@@ -147,7 +508,7 @@ if st.sidebar.button("↺ Reload Search Engine"):
 
 st.title(f" {selected_collection}")
 
-tab_search, tab_documents, tab_collections = st.tabs(["Search", "Documents", "Collections"])
+tab_search, tab_documents, tab_collections, tab_settings = st.tabs(["Search", "Documents", "Collections", "Settings"])
 
 # ---------------------------------------------------------------------------
 # Search Tab
@@ -179,7 +540,7 @@ with tab_search:
     results = None
     if query:
         try:
-            index_service = _get_index_service(selected_collection, use_docker=True)
+            index_service = _collection_index_service(selected_collection)
 
             with st.spinner("Searching..."):
                 if search_mode == "Hybrid (Recommended)":
@@ -195,14 +556,14 @@ with tab_search:
                         )
                         # Qdrant payloads don't store text; batch-lookup snippets from Tantivy
                         text_lookup: dict = {}
-                        if index_service.whoosh:
+                        if index_service.tantivy:
                             doc_ids = [
                                 r.payload.get("doc_id", "")
                                 for r in qdrant_results
                                 if r.payload.get("doc_id")
                             ]
                             if doc_ids:
-                                tantivy_hits = index_service.whoosh.search(
+                                tantivy_hits = index_service.tantivy.search(
                                     query_str=query,
                                     limit=len(doc_ids) * 3,
                                     doc_filter=doc_ids,
@@ -229,11 +590,12 @@ with tab_search:
                         results = []
 
                 else:  # Full-text Only
-                    if index_service.whoosh:
+                    if index_service.tantivy:
                         from src.services.index_service import SearchResult
-                        whoosh_results = index_service.whoosh.search(
+                        whoosh_results = index_service.tantivy.search(
                             query_str=query, limit=_PAGE_SIZE, offset=offset
                         )
+                        max_kw = max((r.score for r in whoosh_results), default=1)
                         results = [
                             SearchResult(
                                 doc_id=r.doc_id,
@@ -242,8 +604,8 @@ with tab_search:
                                 file_path=r.file_path,
                                 text=r.text,
                                 semantic_score=0.0,
-                                keyword_score=r.score,
-                                final_score=r.score,
+                                keyword_score=r.score / max_kw,
+                                final_score=r.score / max_kw,
                                 source="keyword",
                             )
                             for r in whoosh_results
@@ -338,7 +700,7 @@ with tab_documents:
     _DOCS_PER_PAGE = 50
 
     try:
-        index_service = _get_index_service(selected_collection, use_docker=True)
+        index_service = _collection_index_service(selected_collection)
         docs = index_service.get_indexed_files_fast()
 
         if docs:
@@ -413,15 +775,28 @@ with tab_collections:
     cols = _get_all_collections()
     if cols:
         for col in cols:
-            # Get document count for this collection (efficient - no loading full file list)
+            # Primary: per-collection sidecar (doc count, written by indexing pipeline).
+            # Fallback: ask Qdrant for the vector-point count when no sidecar exists yet
+            # (e.g. collection indexed before sidecars were introduced, or via Docker).
             try:
-                col_index_service = _get_index_service(col.name, use_docker=True)
-                doc_count = col_index_service.get_indexed_files_count()
+                _meta_path = _INDEX_METADATA_DIR / col.name / "index_metadata.json"
+                try:
+                    _meta = json.loads(_meta_path.read_text(encoding="utf-8"))
+                    doc_count = len(_meta.get("indexed_files", []))
+                    count_label = "documents"
+                except FileNotFoundError:
+                    # No sidecar — query the already-cached index service for Qdrant's
+                    # own point count (chunks, not unique files, but better than 0).
+                    _svc = _get_index_service(col.name, embedding_model=col.embedding_model)
+                    _qinfo = _svc.qdrant.client.get_collection(col.name) if _svc.qdrant else None
+                    doc_count = int(_qinfo.points_count or 0) if _qinfo else 0
+                    count_label = "chunks"
             except Exception as e:
                 doc_count = 0
-                logger.debug(f"Could not load doc count for collection {col.name}: {e}")
+                count_label = "documents"
+                logger.debug("Could not load doc count for collection %s: %s", col.name, e)
 
-            expander_title = f"**{col.name}** ({doc_count} documents)"
+            expander_title = f"**{col.name}** ({doc_count} {count_label})"
             with st.expander(expander_title):
                 # Collection metadata
                 st.write(f"**Created:** {col.created_at}")
@@ -436,8 +811,43 @@ with tab_collections:
                 else:
                     st.caption("*No source folders configured*")
                 
-                if col.embedding_model:
-                    st.write(f"**Embedding Model:** {col.embedding_model}")
+                # Embedding model display + inline editor
+                _current_model = col.embedding_model or ""
+                _model_display = _MODEL_LABELS.get(_current_model, _current_model or "Default")
+                st.write(f"**Embedding Model:** {_model_display}")
+
+                with st.expander("Change embedding model…"):
+                    st.caption(
+                        "⚠️ Changing the model requires re-indexing all documents in this collection "
+                        "because vector dimensions may differ."
+                    )
+                    _model_idx = _MODEL_VALUES.index(_current_model) if _current_model in _MODEL_VALUES else 0
+                    _new_model_val = st.selectbox(
+                        "Model",
+                        options=_MODEL_VALUES,
+                        format_func=lambda v: _MODEL_LABELS.get(v, v or "Default"),
+                        index=_model_idx,
+                        key=f"model_sel_{col.name}",
+                    )
+                    _custom_model = ""
+                    if _new_model_val not in _MODEL_VALUES[:-1]:
+                        # Allow typing a custom HuggingFace model ID
+                        _custom_model = st.text_input(
+                            "Custom model ID",
+                            value=_current_model if _current_model not in _model_values else "",
+                            placeholder="org/model-name",
+                            key=f"model_custom_{col.name}",
+                        )
+                    _save_model = _custom_model.strip() if _custom_model.strip() else _new_model_val
+                    if st.button("Save model", key=f"save_model_{col.name}"):
+                        collection_manager.update_collection(col.name, {"embedding_model": _save_model or None})
+                        _get_all_collections.clear()
+                        _get_index_service.clear()
+                        st.session_state["_collection_flash"] = {
+                            "message": f"Embedding model updated for '{col.name}'.",
+                            "icon": "✅",
+                        }
+                        st.rerun()
 
                 st.divider()
 
@@ -449,8 +859,8 @@ with tab_collections:
                         st.rerun()
                 with c2:
                     if st.button("Delete", key=f"delete_{col.name}", type="secondary"):
-                        if col.name == "umberto":
-                            st.warning("The default 'umberto' collection cannot be deleted.")
+                        if col.is_default_collection:
+                            st.warning(f"The default collection '{col.name}' cannot be deleted.")
                         else:
                             collection_manager.delete_collection(col.name)
                             _get_all_collections.clear()
@@ -468,12 +878,27 @@ with tab_collections:
     st.subheader("Create Collection")
     new_name = st.text_input("Collection name")
     new_desc = st.text_input("Description (optional)", placeholder="Leave empty to skip")
+    new_model_val = st.selectbox(
+        "Embedding model",
+        options=_MODEL_VALUES,
+        format_func=lambda v: _MODEL_LABELS.get(v, v or "Default"),
+        key="new_col_model",
+    )
+    new_model_custom = ""
+    if new_model_val == "" or new_model_val not in _MODEL_VALUES[1:]:
+        new_model_custom = st.text_input(
+            "Custom model ID (optional)",
+            placeholder="org/model-name — leave empty to use default",
+            key="new_col_model_custom",
+        )
+    new_model = new_model_custom.strip() or new_model_val or None
 
     if st.button("Create Collection"):
         if new_name:
             new_collection = Collection(
                 name=new_name,
                 description=new_desc or "",
+                embedding_model=new_model,
             )
             collection_manager.add_collection(new_collection)
             st.success(f"Collection '{new_name}' created!")
@@ -482,6 +907,41 @@ with tab_collections:
             st.rerun()
         else:
             st.error("Please enter a collection name")
+
+# ---------------------------------------------------------------------------
+# Settings Tab
+# ---------------------------------------------------------------------------
+
+with tab_settings:
+    st.subheader("Data Directory")
+    st.markdown(
+        "All indices, collections, and worker state are stored here. "
+        "Change this if your default drive has limited space."
+    )
+
+    st.info(f"**Active:** `{_APP_DATA_DIR}`\n\n**Settings file:** `{_SETTINGS_FILE}`")
+
+    new_data_dir = st.text_input(
+        "Data directory path",
+        value=str(_APP_DATA_DIR),
+        help="Enter an absolute path. The app must be restarted for the change to take effect.",
+        key="settings_data_dir_input",
+    )
+
+    if st.button("Save settings", key="settings_save_data_dir"):
+        _p = Path(new_data_dir.strip())
+        if not _p.is_absolute():
+            st.error("Path must be absolute (e.g. D:\\Umberto\\data).")
+        elif str(_p) == str(_APP_DATA_DIR):
+            st.info("No change — already using that directory.")
+        else:
+            _save_data_dir(_p)
+            st.success(f"Saved. Restart the app to apply the new data directory: `{_p}`")
+            st.info(
+                "After restarting, run the migration script if you want to move existing data:\n\n"
+                "```\n.venv\\Scripts\\python scripts/migrate_data_dir.py\n"
+                ".venv\\Scripts\\python scripts/migrate_data_dir.py --confirm\n```"
+            )
 
 # Footer
 st.divider()
