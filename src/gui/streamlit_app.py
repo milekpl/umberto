@@ -45,6 +45,12 @@ _AVAILABLE_MODELS: list[tuple[str, str]] = [
 ]
 _MODEL_VALUES: list[str] = [v for v, _ in _AVAILABLE_MODELS]
 _MODEL_LABELS: dict[str, str] = {v: lbl for v, lbl in _AVAILABLE_MODELS}
+_SEARCH_MODE_OPTIONS: list[tuple[str, str]] = [
+    ("hybrid", "Hybrid (Recommended)"),
+    ("semantic", "Semantic Only"),
+    ("fulltext", "Full-text Only"),
+]
+_SEARCH_MODE_LABELS: dict[str, str] = dict(_SEARCH_MODE_OPTIONS)
 
 _LANG_OPTIONS: dict[str, str] = {
     "en": "English",
@@ -105,7 +111,6 @@ _I18N_PL: dict[str, str] = {
     "Data directory path": "Ścieżka katalogu danych",
     "Save settings": "Zapisz ustawienia",
     "Please enter a collection name": "Wprowadź nazwę kolekcji",
-    "Please enter a collection name.": "Wprowadź nazwę kolekcji.",
     "Welcome to Umberto": "Witamy w Umberto",
     "Let's get you set up. This only takes a minute.": "Skonfigurujmy aplikację. To zajmie tylko chwilę.",
     "Skip setup": "Pomiń konfigurację",
@@ -144,7 +149,12 @@ def _get_ui_language() -> str:
 
 def _t(text: str, **kwargs) -> str:
     translated = _I18N_PL.get(text, text) if _get_ui_language() == "pl" else text
-    return translated.format(**kwargs) if kwargs else translated
+    if not kwargs:
+        return translated
+    try:
+        return translated.format(**kwargs)
+    except (IndexError, KeyError, ValueError):
+        return translated
 
 
 def _lang_label(code: str) -> str:
@@ -409,7 +419,7 @@ def _wizard() -> None:
         with _create:
             if st.button(_t("Create collection"), type="primary", key="_wiz_step3_create"):
                 if not _name:
-                    st.error(_t("Please enter a collection name."))
+                    st.error(_t("Please enter a collection name"))
                 else:
                     _col = Collection(
                         name=_name,
@@ -643,8 +653,9 @@ with tab_search:
 
     search_mode = st.radio(
         _t("Search Mode"),
-        [_t("Hybrid (Recommended)"), _t("Semantic Only"), _t("Full-text Only")],
-        horizontal=True
+        options=[k for k, _ in _SEARCH_MODE_OPTIONS],
+        format_func=lambda v: _t(_SEARCH_MODE_LABELS.get(v, v)),
+        horizontal=True,
     )
 
     # Reset to page 0 when the search identity changes or Search button is clicked
@@ -662,10 +673,10 @@ with tab_search:
             index_service = _collection_index_service(selected_collection)
 
             with st.spinner(_t("Searching...")):
-                if search_mode == _t("Hybrid (Recommended)"):
+                if search_mode == "hybrid":
                     results = index_service.search(query, top_k=_PAGE_SIZE, offset=offset)
 
-                elif search_mode == _t("Semantic Only"):
+                elif search_mode == "semantic":
                     if index_service.qdrant:
                         from src.services.index_service import SearchResult
                         qdrant_results = index_service.qdrant.search(
@@ -998,7 +1009,7 @@ with tab_collections:
     new_name = st.text_input(_t("Collection name"))
     new_desc = st.text_input(_t("Description (optional)"), placeholder="Leave empty to skip")
     new_model_val = st.selectbox(
-        "Embedding model",
+        _t("Embedding model"),
         options=_MODEL_VALUES,
         format_func=lambda v: _MODEL_LABELS.get(v, v or "Default"),
         key="new_col_model",
