@@ -46,9 +46,113 @@ _AVAILABLE_MODELS: list[tuple[str, str]] = [
 _MODEL_VALUES: list[str] = [v for v, _ in _AVAILABLE_MODELS]
 _MODEL_LABELS: dict[str, str] = {v: lbl for v, lbl in _AVAILABLE_MODELS}
 
+_LANG_OPTIONS: dict[str, str] = {
+    "en": "English",
+    "pl": "Polski",
+}
+
+_I18N_PL: dict[str, str] = {
+    "Umberto Search": "Wyszukiwarka Umberto",
+    "Language": "Język",
+    "Collection": "Kolekcja",
+    "Index Documents": "Indeksuj dokumenty",
+    "Input Directory": "Katalog wejściowy",
+    "New only": "Tylko nowe",
+    "Resume": "Wznów",
+    "Refresh worker status": "Odśwież status workera",
+    "Start Indexing": "Rozpocznij indeksowanie",
+    "Directory not found": "Nie znaleziono katalogu",
+    "Indexing job queued.": "Zadanie indeksowania dodane do kolejki.",
+    "Search engine reloaded.": "Silnik wyszukiwania został przeładowany.",
+    "Search": "Szukaj",
+    "Documents": "Dokumenty",
+    "Collections": "Kolekcje",
+    "Settings": "Ustawienia",
+    "Enter your search query...": "Wpisz zapytanie...",
+    "Search Mode": "Tryb wyszukiwania",
+    "Hybrid (Recommended)": "Hybrydowe (zalecane)",
+    "Semantic Only": "Tylko semantyczne",
+    "Full-text Only": "Tylko pełnotekstowe",
+    "Searching...": "Wyszukiwanie...",
+    "Qdrant not available": "Qdrant jest niedostępny",
+    "Full-text index not available": "Indeks pełnotekstowy jest niedostępny",
+    "Open": "Otwórz",
+    "Preview": "Podgląd",
+    "Extracting...": "Ekstrakcja...",
+    "Content": "Treść",
+    "File not found": "Nie znaleziono pliku",
+    "Score": "Wynik",
+    "No more results": "Brak kolejnych wyników",
+    "No more results on this page. Use ← Previous to go back.": "Brak kolejnych wyników na tej stronie. Użyj ← Poprzednia, aby wrócić.",
+    "No results found": "Nie znaleziono wyników",
+    "Indexed Documents": "Zaindeksowane dokumenty",
+    "Filter documents": "Filtruj dokumenty",
+    "Search by name...": "Szukaj po nazwie...",
+    "Remove": "Usuń",
+    "No documents indexed yet. Use the sidebar to index documents.": "Brak zaindeksowanych dokumentów. Użyj panelu bocznego, aby rozpocząć indeksowanie.",
+    "Manage Collections": "Zarządzaj kolekcjami",
+    "*No source folders configured*": "*Brak skonfigurowanych folderów źródłowych*",
+    "Change embedding model…": "Zmień model osadzania…",
+    "Save model": "Zapisz model",
+    "Set Active": "Ustaw jako aktywną",
+    "Delete": "Usuń",
+    "No collections found": "Nie znaleziono kolekcji",
+    "Create Collection": "Utwórz kolekcję",
+    "Collection name": "Nazwa kolekcji",
+    "Description (optional)": "Opis (opcjonalnie)",
+    "Embedding model": "Model osadzania",
+    "Data Directory": "Katalog danych",
+    "Data directory path": "Ścieżka katalogu danych",
+    "Save settings": "Zapisz ustawienia",
+    "Please enter a collection name": "Wprowadź nazwę kolekcji",
+    "Please enter a collection name.": "Wprowadź nazwę kolekcji.",
+    "Welcome to Umberto": "Witamy w Umberto",
+    "Let's get you set up. This only takes a minute.": "Skonfigurujmy aplikację. To zajmie tylko chwilę.",
+    "Skip setup": "Pomiń konfigurację",
+    "Data directory": "Katalog danych",
+    "Qdrant": "Qdrant",
+    "Done": "Gotowe",
+    "Step 1 — Data directory": "Krok 1 — Katalog danych",
+    "Confirm": "Potwierdź",
+    "Path must be absolute.": "Ścieżka musi być bezwzględna.",
+    "Step 2 — Qdrant connection": "Krok 2 — Połączenie z Qdrant",
+    "Qdrant URL": "Adres URL Qdrant",
+    "Test connection": "Testuj połączenie",
+    "Connecting...": "Łączenie...",
+    "Could not connect:": "Nie można połączyć:",
+    "How to start Qdrant": "Jak uruchomić Qdrant",
+    "Back": "Wstecz",
+    "Continue": "Dalej",
+    "Step 3 — Create your first collection": "Krok 3 — Utwórz pierwszą kolekcję",
+    "Source folder": "Folder źródłowy",
+    "Create collection": "Utwórz kolekcję",
+    "Skip — I'll create collections later": "Pomiń — utworzę kolekcje później",
+    "Step 4 — Start indexing": "Krok 4 — Rozpocznij indeksowanie",
+    "Directory to index": "Katalog do indeksowania",
+    "Start indexing now": "Rozpocznij indeksowanie teraz",
+    "Directory not found.": "Nie znaleziono katalogu.",
+    "Indexing started! You can monitor progress in the sidebar.": "Indeksowanie rozpoczęte! Postęp możesz śledzić w panelu bocznym.",
+    "No collection was created. You can create one in the Collections tab.": "Nie utworzono kolekcji. Możesz ją utworzyć w zakładce Kolekcje.",
+    "Finish setup": "Zakończ konfigurację",
+}
+
+
+def _get_ui_language() -> str:
+    lang = st.session_state.get("_ui_language", "en")
+    return lang if lang in _LANG_OPTIONS else "en"
+
+
+def _t(text: str, **kwargs) -> str:
+    translated = _I18N_PL.get(text, text) if _get_ui_language() == "pl" else text
+    return translated.format(**kwargs) if kwargs else translated
+
+
+def _lang_label(code: str) -> str:
+    return _LANG_OPTIONS.get(code, code)
+
 # Page config
 st.set_page_config(
-    page_title="Umberto Search",
+    page_title=_t("Umberto Search"),
     page_icon=ICON_PATH,
     layout="wide",
     initial_sidebar_state="expanded"
@@ -146,13 +250,20 @@ def _wizard() -> None:
     step = st.session_state.get("_wizard_step", 1)
 
     # Header
-    st.title("Welcome to Umberto")
-    st.caption("Let's get you set up. This only takes a minute.")
+    st.title(_t("Welcome to Umberto"))
+    st.caption(_t("Let's get you set up. This only takes a minute."))
 
     # Skip link — top right
-    _, _skip_col = st.columns([6, 1])
+    _, _lang_col, _skip_col = st.columns([5, 2, 1])
+    with _lang_col:
+        st.selectbox(
+            _t("Language"),
+            options=list(_LANG_OPTIONS.keys()),
+            format_func=_lang_label,
+            key="_ui_language",
+        )
     with _skip_col:
-        if st.button("Skip setup", key="_wizard_skip"):
+        if st.button(_t("Skip setup"), key="_wizard_skip"):
             _CONFIGURED_SENTINEL.parent.mkdir(parents=True, exist_ok=True)
             _CONFIGURED_SENTINEL.write_text("skipped", encoding="utf-8")
             st.rerun()
@@ -160,7 +271,7 @@ def _wizard() -> None:
     st.divider()
 
     # Progress indicator
-    _labels = ["Data directory", "Qdrant", "Collection", "Done"]
+    _labels = [_t("Data directory"), _t("Qdrant"), _t("Collection"), _t("Done")]
     _cols = st.columns(4)
     for _i, (_col, _lbl) in enumerate(zip(_cols, _labels), start=1):
         with _col:
@@ -177,21 +288,21 @@ def _wizard() -> None:
     # Step 1 — Data directory
     # ------------------------------------------------------------------
     if step == 1:
-        st.subheader("Step 1 — Data directory")
+        st.subheader(_t("Step 1 — Data directory"))
         st.markdown(
             "All indices, collections, and worker state will be stored here. "
             "Change the path if your default drive has limited space."
         )
         _dir_input = st.text_input(
-            "Data directory",
+            _t("Data directory"),
             value=str(_APP_DATA_DIR),
             help="Must be an absolute path.",
             key="_wiz_data_dir",
         )
-        if st.button("Confirm", type="primary", key="_wiz_step1_ok"):
+        if st.button(_t("Confirm"), type="primary", key="_wiz_step1_ok"):
             _p = Path(_dir_input.strip())
             if not _p.is_absolute():
-                st.error("Path must be absolute.")
+                st.error(_t("Path must be absolute."))
             else:
                 if str(_p) != str(_APP_DATA_DIR):
                     _save_data_dir(_p)
@@ -209,20 +320,20 @@ def _wizard() -> None:
     # Step 2 — Qdrant connection
     # ------------------------------------------------------------------
     elif step == 2:
-        st.subheader("Step 2 — Qdrant connection")
+        st.subheader(_t("Step 2 — Qdrant connection"))
         st.markdown(
             "Umberto requires a running [Qdrant](https://qdrant.tech) instance. "
             "If you used the installer, it's already running."
         )
         _url_input = st.text_input(
-            "Qdrant URL",
+            _t("Qdrant URL"),
             value=_QDRANT_URL,
             key="_wiz_qdrant_url",
         )
         _c1, _c2 = st.columns([2, 5])
         with _c1:
-            if st.button("Test connection", key="_wiz_test_qdrant"):
-                with st.spinner("Connecting..."):
+            if st.button(_t("Test connection"), key="_wiz_test_qdrant"):
+                with st.spinner(_t("Connecting...")):
                     _ok, _msg = _test_qdrant(_url_input.strip())
                 st.session_state["_wiz_qdrant_ok"] = _ok
                 st.session_state["_wiz_qdrant_msg"] = _msg
@@ -232,8 +343,8 @@ def _wizard() -> None:
         if _qdrant_ok is True:
             st.success(_qdrant_msg)
         elif _qdrant_ok is False:
-            st.error(f"Could not connect: {_qdrant_msg}")
-            with st.expander("How to start Qdrant"):
+            st.error(f"{_t('Could not connect:')} {_qdrant_msg}")
+            with st.expander(_t("How to start Qdrant")):
                 st.code(
                     "docker run -d --name umberto-qdrant \\\n"
                     "  -p 6333:6333 \\\n"
@@ -245,12 +356,12 @@ def _wizard() -> None:
 
         _back, _next = st.columns([1, 6])
         with _back:
-            if st.button("Back", key="_wiz_step2_back"):
+            if st.button(_t("Back"), key="_wiz_step2_back"):
                 st.session_state["_wizard_step"] = 1
                 st.rerun()
         with _next:
             if st.button(
-                "Continue",
+                _t("Continue"),
                 type="primary",
                 key="_wiz_step2_ok",
                 disabled=not _qdrant_ok,
@@ -266,7 +377,7 @@ def _wizard() -> None:
     # Step 3 — First collection
     # ------------------------------------------------------------------
     elif step == 3:
-        st.subheader("Step 3 — Create your first collection")
+        st.subheader(_t("Step 3 — Create your first collection"))
         st.markdown("A collection groups documents that share an embedding model and Qdrant namespace.")
 
         _mgr = _get_collection_manager()
@@ -275,16 +386,16 @@ def _wizard() -> None:
         if _existing:
             st.info(f"Collections already exist: {', '.join(_existing)}. You can add another or continue.")
 
-        _name = st.text_input("Collection name", placeholder="e.g. Zotero", key="_wiz_col_name")
-        _desc = st.text_input("Description (optional)", key="_wiz_col_desc")
+        _name = st.text_input(_t("Collection name"), placeholder="e.g. Zotero", key="_wiz_col_name")
+        _desc = st.text_input(_t("Description (optional)"), key="_wiz_col_desc")
         _src  = st.text_input(
-            "Source folder",
+            _t("Source folder"),
             placeholder="C:\\Users\\You\\Documents",
             help="The folder Umberto will index. You can change this later.",
             key="_wiz_col_src",
         )
         _model_val = st.selectbox(
-            "Embedding model",
+            _t("Embedding model"),
             options=_MODEL_VALUES,
             format_func=lambda v: _MODEL_LABELS.get(v, v or "Default"),
             key="_wiz_col_model",
@@ -292,13 +403,13 @@ def _wizard() -> None:
 
         _back2, _create, _skip_col2 = st.columns([1, 2, 4])
         with _back2:
-            if st.button("Back", key="_wiz_step3_back"):
+            if st.button(_t("Back"), key="_wiz_step3_back"):
                 st.session_state["_wizard_step"] = 2
                 st.rerun()
         with _create:
-            if st.button("Create collection", type="primary", key="_wiz_step3_create"):
+            if st.button(_t("Create collection"), type="primary", key="_wiz_step3_create"):
                 if not _name:
-                    st.error("Please enter a collection name.")
+                    st.error(_t("Please enter a collection name."))
                 else:
                     _col = Collection(
                         name=_name,
@@ -313,7 +424,7 @@ def _wizard() -> None:
                     st.session_state["_wizard_step"] = 4
                     st.rerun()
         with _skip_col2:
-            if st.button("Skip — I'll create collections later", key="_wiz_step3_skip"):
+            if st.button(_t("Skip — I'll create collections later"), key="_wiz_step3_skip"):
                 st.session_state["_wizard_step"] = 4
                 st.rerun()
 
@@ -321,7 +432,7 @@ def _wizard() -> None:
     # Step 4 — Start indexing + finish
     # ------------------------------------------------------------------
     elif step == 4:
-        st.subheader("Step 4 — Start indexing")
+        st.subheader(_t("Step 4 — Start indexing"))
         _new_col = st.session_state.get("_wizard_new_collection")
 
         if _new_col:
@@ -337,13 +448,13 @@ def _wizard() -> None:
                 "You can start it now or come back later via the sidebar."
             )
             _idx_dir = st.text_input(
-                "Directory to index",
+                _t("Directory to index"),
                 value=_src_hint,
                 key="_wiz_idx_dir",
             )
-            if st.button("Start indexing now", key="_wiz_start_indexing"):
+            if st.button(_t("Start indexing now"), key="_wiz_start_indexing"):
                 if not _idx_dir or not os.path.exists(_idx_dir):
-                    st.error("Directory not found.")
+                    st.error(_t("Directory not found."))
                 else:
                     worker_client.submit_job(
                         collection=_new_col,
@@ -352,12 +463,12 @@ def _wizard() -> None:
                         resume=True,
                     )
                     worker_client.ensure_worker_running()
-                    st.success("Indexing started! You can monitor progress in the sidebar.")
+                    st.success(_t("Indexing started! You can monitor progress in the sidebar."))
         else:
-            st.info("No collection was created. You can create one in the Collections tab.")
+            st.info(_t("No collection was created. You can create one in the Collections tab."))
 
         st.divider()
-        if st.button("Finish setup", type="primary", key="_wiz_finish"):
+        if st.button(_t("Finish setup"), type="primary", key="_wiz_finish"):
             _CONFIGURED_SENTINEL.parent.mkdir(parents=True, exist_ok=True)
             _CONFIGURED_SENTINEL.write_text("configured", encoding="utf-8")
             # Clear caches so the main app picks up the new collection
@@ -420,12 +531,12 @@ def _worker_status_panel(collection: str) -> None:
 
     _col_r, _col_btn = st.columns([3, 1])
     with _col_btn:
-        if st.button("\u21ba", key="refresh_worker_status", help="Refresh worker status"):
+        if st.button("\u21ba", key="refresh_worker_status", help=_t("Refresh worker status")):
             st.rerun()
 
-    if st.button("Start Indexing", type="primary", disabled=not in_dir):
+    if st.button(_t("Start Indexing"), type="primary", disabled=not in_dir):
         if not os.path.exists(in_dir):
-            st.error("Directory not found")
+            st.error(_t("Directory not found"))
         else:
             worker_client.submit_job(
                 collection=collection,
@@ -434,7 +545,7 @@ def _worker_status_panel(collection: str) -> None:
                 resume=rsm,
             )
             worker_client.ensure_worker_running()
-            st.success("Indexing job queued.")
+            st.success(_t("Indexing job queued."))
             st.rerun(scope="app")
 
 
@@ -444,12 +555,18 @@ def _worker_status_panel(collection: str) -> None:
 
 st.sidebar.image(ICON_PATH, width=48)
 st.sidebar.title("Umberto")
+st.sidebar.selectbox(
+    _t("Language"),
+    options=list(_LANG_OPTIONS.keys()),
+    format_func=_lang_label,
+    key="_ui_language",
+)
 
 collections = _get_collections_list()
 active_collection = _get_active_collection()
 
 selected_collection = st.sidebar.selectbox(
-    "Collection",
+    _t("Collection"),
     collections,
     index=collections.index(active_collection) if active_collection in collections else 0,
 )
@@ -464,7 +581,7 @@ st.sidebar.divider()
 # Indexing section in sidebar
 # ---------------------------------------------------------------------------
 
-st.sidebar.subheader("Index Documents")
+st.sidebar.subheader(_t("Index Documents"))
 
 # Pre-fill the input dir from the collection's first configured source folder
 _active_col_obj = collection_manager.get_collection(selected_collection)
@@ -480,16 +597,16 @@ if st.session_state.get("_input_dir_collection") != selected_collection:
     st.session_state["input_dir"] = _default_input_dir
 
 input_dir = st.sidebar.text_input(
-    "Input Directory",
+    _t("Input Directory"),
     key="input_dir",
     placeholder="C:\\Users\\Admin\\Zotero\\storage"
 )
 
 col1, col2 = st.sidebar.columns(2)
 with col1:
-    st.checkbox("New only", value=True, key="_new_only")
+    st.checkbox(_t("New only"), value=True, key="_new_only")
 with col2:
-    st.checkbox("Resume", value=True, key="_resume")
+    st.checkbox(_t("Resume"), value=True, key="_resume")
 
 with st.sidebar:
     _worker_status_panel(collection=selected_collection)
@@ -499,7 +616,7 @@ if st.sidebar.button("↺ Reload Search Engine"):
     # Reset pagination state so the next search starts from page 0
     st.session_state.pop("results_page", None)
     st.session_state.pop("_search_query_key", None)
-    st.toast("Search engine reloaded.", icon="🔄")
+    st.toast(_t("Search engine reloaded."), icon="🔄")
     st.rerun()
 
 # ---------------------------------------------------------------------------
@@ -508,7 +625,9 @@ if st.sidebar.button("↺ Reload Search Engine"):
 
 st.title(f" {selected_collection}")
 
-tab_search, tab_documents, tab_collections, tab_settings = st.tabs(["Search", "Documents", "Collections", "Settings"])
+tab_search, tab_documents, tab_collections, tab_settings = st.tabs(
+    [_t("Search"), _t("Documents"), _t("Collections"), _t("Settings")]
+)
 
 # ---------------------------------------------------------------------------
 # Search Tab
@@ -517,14 +636,14 @@ tab_search, tab_documents, tab_collections, tab_settings = st.tabs(["Search", "D
 with tab_search:
     col1, col2 = st.columns([5, 1])
     with col1:
-        query = st.text_input("Search", placeholder="Enter your search query...", label_visibility="collapsed")
+        query = st.text_input(_t("Search"), placeholder=_t("Enter your search query..."), label_visibility="collapsed")
     with col2:
         st.write("")  # vertical alignment spacer
-        search_clicked = st.button("Search", use_container_width=True)
+        search_clicked = st.button(_t("Search"), use_container_width=True)
 
     search_mode = st.radio(
-        "Search Mode",
-        ["Hybrid (Recommended)", "Semantic Only", "Full-text Only"],
+        _t("Search Mode"),
+        [_t("Hybrid (Recommended)"), _t("Semantic Only"), _t("Full-text Only")],
         horizontal=True
     )
 
@@ -542,11 +661,11 @@ with tab_search:
         try:
             index_service = _collection_index_service(selected_collection)
 
-            with st.spinner("Searching..."):
-                if search_mode == "Hybrid (Recommended)":
+            with st.spinner(_t("Searching...")):
+                if search_mode == _t("Hybrid (Recommended)"):
                     results = index_service.search(query, top_k=_PAGE_SIZE, offset=offset)
 
-                elif search_mode == "Semantic Only":
+                elif search_mode == _t("Semantic Only"):
                     if index_service.qdrant:
                         from src.services.index_service import SearchResult
                         qdrant_results = index_service.qdrant.search(
@@ -586,7 +705,7 @@ with tab_search:
                             for r in qdrant_results
                         ]
                     else:
-                        st.warning("Qdrant not available")
+                        st.warning(_t("Qdrant not available"))
                         results = []
 
                 else:  # Full-text Only
@@ -611,7 +730,7 @@ with tab_search:
                             for r in whoosh_results
                         ]
                     else:
-                        st.warning("Full-text index not available")
+                        st.warning(_t("Full-text index not available"))
                         results = []
 
         except Exception as e:
@@ -638,27 +757,27 @@ with tab_search:
                         if _file_exists(file_path):
                             col_open, col_preview = st.columns([1, 4])
                             with col_open:
-                                if st.button("Open", key=f"open_{i}"):
+                                if st.button(_t("Open"), key=f"open_{i}"):
                                     os.startfile(file_path)
                             with col_preview:
-                                if st.button("Preview", key=f"preview_btn_{i}"):
+                                if st.button(_t("Preview"), key=f"preview_btn_{i}"):
                                     st.session_state[f"show_preview_{i}"] = not st.session_state.get(f"show_preview_{i}", False)
                                 if st.session_state.get(f"show_preview_{i}"):
-                                    with st.spinner("Extracting..."):
+                                    with st.spinner(_t("Extracting...")):
                                         try:
                                             text = _extract_preview(file_path)
-                                            st.text_area("Content", text, height=200, key=f"preview_{i}")
+                                            st.text_area(_t("Content"), text, height=200, key=f"preview_{i}")
                                         except Exception as e:
                                             st.error(f"Preview error: {e}")
                         else:
-                            st.caption("File not found")
+                            st.caption(_t("File not found"))
 
                         if result.text:
                             st.write(result.text[:300] + "..." if len(result.text) > 300 else result.text)
 
                     with col_score:
                         score = result.final_score if hasattr(result, "final_score") else result.score
-                        st.metric("Score", f"{score:.3f}")
+                        st.metric(_t("Score"), f"{score:.3f}")
 
                     st.divider()
 
@@ -671,7 +790,7 @@ with tab_search:
             with col_info:
                 st.write(f"Page {page + 1}")
                 if not has_more:
-                    st.caption("No more results")
+                    st.caption(_t("No more results"))
             with col_next:
                 if st.button("Next →", disabled=not has_more, key="page_next"):
                     st.session_state["results_page"] = page + 1
@@ -679,14 +798,14 @@ with tab_search:
 
         else:
             if page > 0:
-                st.info("No more results on this page. Use ← Previous to go back.")
+                st.info(_t("No more results on this page. Use ← Previous to go back."))
                 col_prev2, _ = st.columns([1, 3])
                 with col_prev2:
                     if st.button("← Back", key="page_prev_empty"):
                         st.session_state["results_page"] = page - 1
                         st.rerun()
             else:
-                st.info("No results found")
+                st.info(_t("No results found"))
     elif query and results is None:
         pass  # still loading
 
@@ -695,7 +814,7 @@ with tab_search:
 # ---------------------------------------------------------------------------
 
 with tab_documents:
-    st.subheader("Indexed Documents")
+    st.subheader(_t("Indexed Documents"))
 
     _DOCS_PER_PAGE = 50
 
@@ -706,7 +825,7 @@ with tab_documents:
         if docs:
             st.write(f"**{len(docs)} documents**")
 
-            filter_text = st.text_input("Filter documents", placeholder="Search by name...")
+            filter_text = st.text_input(_t("Filter documents"), placeholder=_t("Search by name..."))
             filtered_docs = docs
             if filter_text:
                 fl = filter_text.lower()
@@ -731,7 +850,7 @@ with tab_documents:
                     if mtime:
                         st.write(f"Modified: {mtime}")
 
-                    if st.button("Remove", key=f"remove_{file_path}"):
+                    if st.button(_t("Remove"), key=f"remove_{file_path}"):
                         try:
                             doc_id = os.path.splitext(os.path.basename(file_path))[0]
                             index_service.delete_document(doc_id)
@@ -755,7 +874,7 @@ with tab_documents:
                         st.session_state["docs_page"] = doc_page + 1
                         st.rerun()
         else:
-            st.info("No documents indexed yet. Use the sidebar to index documents.")
+            st.info(_t("No documents indexed yet. Use the sidebar to index documents."))
 
     except Exception as e:
         st.error(f"Error loading documents: {e}")
@@ -765,7 +884,7 @@ with tab_documents:
 # ---------------------------------------------------------------------------
 
 with tab_collections:
-    st.subheader("Manage Collections")
+    st.subheader(_t("Manage Collections"))
 
     # Display and clear any flash message from a previous action
     _flash = st.session_state.pop("_collection_flash", None)
@@ -809,14 +928,14 @@ with tab_collections:
                     for folder in col.source_folders:
                         st.code(folder, language=None)
                 else:
-                    st.caption("*No source folders configured*")
+                    st.caption(_t("*No source folders configured*"))
                 
                 # Embedding model display + inline editor
                 _current_model = col.embedding_model or ""
                 _model_display = _MODEL_LABELS.get(_current_model, _current_model or "Default")
                 st.write(f"**Embedding Model:** {_model_display}")
 
-                with st.expander("Change embedding model…"):
+                with st.expander(_t("Change embedding model…")):
                     st.caption(
                         "⚠️ Changing the model requires re-indexing all documents in this collection "
                         "because vector dimensions may differ."
@@ -839,7 +958,7 @@ with tab_collections:
                             key=f"model_custom_{col.name}",
                         )
                     _save_model = _custom_model.strip() if _custom_model.strip() else _new_model_val
-                    if st.button("Save model", key=f"save_model_{col.name}"):
+                    if st.button(_t("Save model"), key=f"save_model_{col.name}"):
                         collection_manager.update_collection(col.name, {"embedding_model": _save_model or None})
                         _get_all_collections.clear()
                         _get_index_service.clear()
@@ -854,11 +973,11 @@ with tab_collections:
                 # Action buttons
                 c1, c2 = st.columns(2)
                 with c1:
-                    if st.button("Set Active", key=f"activate_{col.name}"):
+                    if st.button(_t("Set Active"), key=f"activate_{col.name}"):
                         collection_manager.set_active(col.name)
                         st.rerun()
                 with c2:
-                    if st.button("Delete", key=f"delete_{col.name}", type="secondary"):
+                    if st.button(_t("Delete"), key=f"delete_{col.name}", type="secondary"):
                         if col.is_default_collection:
                             st.warning(f"The default collection '{col.name}' cannot be deleted.")
                         else:
@@ -871,13 +990,13 @@ with tab_collections:
                             }
                             st.rerun()
     else:
-        st.info("No collections found")
+        st.info(_t("No collections found"))
 
     st.divider()
 
-    st.subheader("Create Collection")
-    new_name = st.text_input("Collection name")
-    new_desc = st.text_input("Description (optional)", placeholder="Leave empty to skip")
+    st.subheader(_t("Create Collection"))
+    new_name = st.text_input(_t("Collection name"))
+    new_desc = st.text_input(_t("Description (optional)"), placeholder="Leave empty to skip")
     new_model_val = st.selectbox(
         "Embedding model",
         options=_MODEL_VALUES,
@@ -893,7 +1012,7 @@ with tab_collections:
         )
     new_model = new_model_custom.strip() or new_model_val or None
 
-    if st.button("Create Collection"):
+    if st.button(_t("Create Collection")):
         if new_name:
             new_collection = Collection(
                 name=new_name,
@@ -906,14 +1025,14 @@ with tab_collections:
             _get_collections_list.clear()
             st.rerun()
         else:
-            st.error("Please enter a collection name")
+            st.error(_t("Please enter a collection name"))
 
 # ---------------------------------------------------------------------------
 # Settings Tab
 # ---------------------------------------------------------------------------
 
 with tab_settings:
-    st.subheader("Data Directory")
+    st.subheader(_t("Data Directory"))
     st.markdown(
         "All indices, collections, and worker state are stored here. "
         "Change this if your default drive has limited space."
@@ -922,13 +1041,13 @@ with tab_settings:
     st.info(f"**Active:** `{_APP_DATA_DIR}`\n\n**Settings file:** `{_SETTINGS_FILE}`")
 
     new_data_dir = st.text_input(
-        "Data directory path",
+        _t("Data directory path"),
         value=str(_APP_DATA_DIR),
         help="Enter an absolute path. The app must be restarted for the change to take effect.",
         key="settings_data_dir_input",
     )
 
-    if st.button("Save settings", key="settings_save_data_dir"):
+    if st.button(_t("Save settings"), key="settings_save_data_dir"):
         _p = Path(new_data_dir.strip())
         if not _p.is_absolute():
             st.error("Path must be absolute (e.g. D:\\Umberto\\data).")
