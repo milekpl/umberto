@@ -35,6 +35,14 @@ GPU-accelerated semantic document search application with keyword search fallbac
 - Run `pytest tests/` for unit tests
 - E2E tests in `tests/test_incremental_indexing.py`
 
+### CLI Search Commands (Agent-Facing)
+- `./umberto search <query> [--keyword-only/-k] [--json]` — Hybrid or keyword-only search
+- `./umberto list [--json]` — List all indexed documents
+- `./umberto doc-get --doc-id <id> [--json]` — Get full text by doc_id
+- `./umberto doc-pull --doc-id <id> [--json]` — Get file path by doc_id
+- Always use `--json` for machine-parseable output
+- See skill `/umberto-search` for full documentation and JSON schemas
+
 ### Common Patterns
 - Use dataclasses for data models
 - Service layer pattern for business logic

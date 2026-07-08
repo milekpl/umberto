@@ -140,6 +140,83 @@ _I18N_PL: dict[str, str] = {
     "No collection was created. You can create one in the Collections tab.": "Nie utworzono kolekcji. Możesz ją utworzyć w zakładce Kolekcje.",
     "Finish setup": "Zakończ konfigurację",
     "Loading embedding model\u2026": "Ładowanie modelu osadzania\u2026",
+    "Cancel": "Anuluj",
+    "Indexing\u2026 {indexed}/{total} files": "Indeksowanie\u2026 {indexed}/{total} plik\u00f3w",
+    "{count} failed": "{count} nieudanych",
+    "Worker error: {error}": "B\u0142\u0105d procesu: {error}",
+    "Worker idle": "Proces bezczynny",
+    " (managed by UmbertoIndexer service)": " (zarz\u0105dzany przez us\u0142ug\u0119 UmbertoIndexer)",
+    " (background process)": " (proces w tle)",
+    " \u2014 ready for jobs": " \u2014 gotowy do zada\u0144",
+    "Worker starting\u2026": "Proces uruchamia si\u0119\u2026",
+    "Worker not running \u2014 will start on demand": "Proces nie uruchomiony \u2014 uruchomi si\u0119 na \u017c\u0105danie",
+    "running": "uruchomiony",
+    "stopped": "zatrzymany",
+    "UmbertoIndexer is {status}": "UmbertoIndexer jest {status}",
+    "Service running": "Us\u0142uga uruchomiona",
+    "Service stopped": "Us\u0142uga zatrzymana",
+    "Service started": "Us\u0142uga uruchomiona",
+    "Stop service": "Zatrzymaj us\u0142ug\u0119",
+    "Start service": "Uruchom us\u0142ug\u0119",
+    "Service removed": "Us\u0142uga usuni\u0119ta",
+    "Install service\u2026": "Zainstaluj us\u0142ug\u0119\u2026",
+    "Install & Start": "Zainstaluj i uruchom",
+    "Page {n}": "Strona {n}",
+    " \u2014 end of results": " \u2014 koniec wynik\u00f3w",
+    "\u2190 Previous": "\u2190 Poprzednia",
+    "Next \u2192": "Nast\u0119pna \u2192",
+    "\u2190 Back": "\u2190 Wstecz",
+    "Error loading documents: {error}": "B\u0142\u0105d \u0142adowania dokument\u00f3w: {error}",
+    "Removed {title}": "Usuni\u0119to {title}",
+    "Failed to remove: {error}": "Nie uda\u0142o si\u0119 usun\u0105\u0107: {error}",
+    "\u2190 Prev": "\u2190 Poprzednia",
+    "Showing {start}\u2013{end} of {total} documents": "Wy\u015bwietlanie {start}\u2013{end} z {total} dokument\u00f3w",
+    "Page {page} / {total}": "Strona {page} / {total}",
+    "Model": "Model",
+    "Custom model ID": "Niestandardowy ID modelu",
+    "Custom model ID (optional)": "Niestandardowy ID modelu (opcjonalnie)",
+    "The default collection '{name}' cannot be deleted.": "Domy\u015blna kolekcja '{name}' nie mo\u017ce by\u0107 usuni\u0119ta.",
+    "Collection '{name}' deleted.": "Kolekcja '{name}' usuni\u0119ta.",
+    "Collection '{name}' created!": "Kolekcja '{name}' utworzona!",
+    "Embedding model updated for '{name}'.": "Model osadzania zaktualizowany dla '{name}'.",
+    "Path must be absolute (e.g. D:\\\\Umberto\\\\data).": "\u015acie\u017cka musi by\u0107 bezwzgl\u0119dna (np. D:\\\\Umberto\\\\data).",
+    "No change \u2014 already using that directory.": "Brak zmian \u2014 ten katalog jest ju\u017c u\u017cywany.",
+    "Saved. Restart the app to apply the new data directory: `{path}`": "Zapisano. Uruchom ponownie aplikacj\u0119, aby zastosowa\u0107 nowy katalog danych: `{path}`",
+    "After restarting, run the migration script if you want to move existing data:": "Po ponownym uruchomieniu uruchom skrypt migracji, je\u0301li chcesz przenie\u015b\u0107 istniej\u0105ce dane:",
+    "Connected to Qdrant at {url}": "Po\u0142\u0105czono z Qdrant pod {url}",
+    "All indices, collections, and worker state will be stored here. Change the path if your default drive has limited space.": "Wszystkie indeksy, kolekcje i stan workera b\u0119d\u0105 przechowywane tutaj. Zmie\u0144 \u015bcie\u017ck\u0119, je\u0301li Tw\u00f3j domy\u015blny dysk ma ograniczon\u0105 przestrze\u0144.",
+    "Must be an absolute path.": "\u015acie\u017cka musi by\u0107 bezwzgl\u0119dna.",
+    "Saved. **Restart the app** to apply `{path}`, then re-run setup.": "Zapisano. **Uruchom ponownie aplikacj\u0119**, aby zastosowa\u0107 `{path}`, a nast\u0119pnie ponownie uruchom konfiguracj\u0119.",
+    "Run the migration script if you have existing data:": "Uruchom skrypt migracji, je\u0301li masz istniej\u0105ce dane:",
+    "Umberto requires a running [Qdrant](https://qdrant.tech) instance. If you used the installer, it's already running.": "Umberto wymaga dzia\u0142aj\u0105cej instancji [Qdrant](https://qdrant.tech). Je\u0301li u\u017cy\u0142e\u0301 instalatora, jest ju\u017c uruchomiony.",
+    "You can also click Skip setup (top right) and configure Qdrant later in Settings.": "Mo\u017cesz r\u00f3wnie\u017c klikn\u0105\u0107 \u201ePomi\u0144 konfiguracj\u0119\u201d (w prawym g\u00f3rnym rogu) i skonfigurowa\u0107 Qdrant p\u00f3\u017aniej w Ustawieniach.",
+    "A collection groups documents that share an embedding model and Qdrant namespace.": "Kolekcja grupuje dokumenty, kt\u00f3re wsp\u00f3\u0142dziel\u0105 model osadzania i przestrze\u0144 nazw Qdrant.",
+    "Collections already exist: {names}. You can add another or continue.": "Kolekcje ju\u017c istniej\u0105: {names}. Mo\u017cesz doda\u0107 kolejn\u0105 lub kontynuowa\u0107.",
+    "Collection **{name}** created.": "Kolekcja **{name}** utworzona.",
+    "The background worker will index your documents. You can start it now or come back later via the sidebar.": "Worker w tle zaindeksuje Twoje dokumenty. Mo\u017cesz uruchomi\u0107 go teraz lub wr\u00f3ci\u0107 p\u00f3\u017aniej poprzez panel boczny.",
+    "Embedding model could not be loaded ({error}). Semantic search will be unavailable.": "Model osadzania nie m\u00f3g\u0142 zosta\u0107 za\u0142adowany ({error}). Wyszukiwanie semantyczne b\u0119dzie niedost\u0119pne.",
+    "Umberto - GPU-Accelerated Semantic Search | Built with Streamlit": "Umberto \u2014 wyszukiwarka semantyczna z akceleracj\u0105 GPU | Zbudowano w Streamlit",
+    "All indices, collections, and worker state are stored here. Change this if your default drive has limited space.": "Wszystkie indeksy, kolekcje i stan workera s\u0105 przechowywane tutaj. Zmie\u0144 to, je\u0301li Tw\u00f3j domy\u015blny dysk ma ograniczon\u0105 przestrze\u0144.",
+    "**Created:**": "**Utworzono:**",
+    "**Description:**": "**Opis:**",
+    "**Source Folders:**": "**Foldery \u017ar\u00f3d\u0142owe:**",
+    "**Embedding Model:**": "**Model osadzania:**",
+    " documents": " dokumenty",
+    " chunks": " fragmenty",
+    "Chunks: {count}": "Fragmenty: {count}",
+    "Modified: {mtime}": "Zmodyfikowano: {mtime}",
+    "Leave empty to skip": "Pozostaw puste, aby pomin\u0105\u0107",
+    "Installs the indexing worker as a Windows service so it stays running in the background, even after reboot. Requires Administrator privileges.": "Instaluje worker indeksuj\u0105cy jako us\u0142ug\u0119 Windows, dzi\u0119ki czemu dzia\u0142a w tle nawet po restarcie. Wymaga uprawnie\u0144 Administratora.",
+    "\u26a0\ufe0f Changing the model requires re-indexing all documents in this collection because vector dimensions may differ.": "\u26a0\ufe0f Zmiana modelu wymaga ponownego indeksowania wszystkich dokument\u00f3w w tej kolekcji, poniewa\u017c wymiary wektor\u00f3w mog\u0105 si\u0119 r\u00f3\u017cni\u0107.",
+    "{count} documents": "{count} dokument\u00f3w",
+    "Search error: {error}": "B\u0142\u0105d wyszukiwania: {error}",
+    "Preview error: {error}": "B\u0142\u0105d podgl\u0105du: {error}",
+    "Enter an absolute path. The app must be restarted for the change to take effect.": "Wprowad\u017a bezwzgl\u0119dn\u0105 \u015bcie\u017ck\u0119. Aby zmiana zadzia\u0142a\u0142a, aplikacja musi zosta\u0107 ponownie uruchomiona.",
+    "**Active:** `{active}`\n\n**Settings file:** `{file}`": "**Aktywny:** `{active}`\n\n**Plik ustawie\u0144:** `{file}`",
+    "e.g. Zotero": "np. Zotero",
+    "The folder Umberto will index. You can change this later.": "Folder, kt\u00f3ry Umberto zaindeksuje. Mo\u017cesz to zmieni\u0107 p\u00f3\u017aniej.",
+    "org/model-name \u2014 leave empty to use default": "org/nazwa-modelu \u2014 pozostaw puste, aby u\u017cy\u0107 domy\u015blnego",
+    "org/model-name": "org/nazwa-modelu",
 }
 
 
@@ -249,7 +326,7 @@ def _test_qdrant(url: str) -> tuple[bool, str]:
         from qdrant_client import QdrantClient
         client = QdrantClient(url=url, timeout=5)
         client.get_collections()
-        return True, f"Connected to Qdrant at {url}"
+        return True, _t("Connected to Qdrant at {url}", url=url)
     except Exception as exc:
         return False, str(exc)
 
@@ -301,13 +378,12 @@ def _wizard() -> None:
     if step == 1:
         st.subheader(_t("Step 1 — Data directory"))
         st.markdown(
-            "All indices, collections, and worker state will be stored here. "
-            "Change the path if your default drive has limited space."
+            _t("All indices, collections, and worker state will be stored here. Change the path if your default drive has limited space.")
         )
         _dir_input = st.text_input(
             _t("Data directory"),
             value=str(_APP_DATA_DIR),
-            help="Must be an absolute path.",
+            help=_t("Must be an absolute path."),
             key="_wiz_data_dir",
         )
         if st.button(_t("Confirm"), type="primary", key="_wiz_step1_ok"):
@@ -317,9 +393,9 @@ def _wizard() -> None:
             else:
                 if str(_p) != str(_APP_DATA_DIR):
                     _save_data_dir(_p)
-                    st.success(f"Saved. **Restart the app** to apply `{_p}`, then re-run setup.")
+                    st.success(_t("Saved. **Restart the app** to apply `{path}`, then re-run setup.", path=str(_p)))
                     st.info(
-                        "Run the migration script if you have existing data:\n\n"
+                        _t("Run the migration script if you have existing data:") + "\n\n"
                         "```\n.venv\\Scripts\\python scripts/migrate_data_dir.py --confirm\n```"
                     )
                     st.stop()
@@ -333,8 +409,7 @@ def _wizard() -> None:
     elif step == 2:
         st.subheader(_t("Step 2 — Qdrant connection"))
         st.markdown(
-            "Umberto requires a running [Qdrant](https://qdrant.tech) instance. "
-            "If you used the installer, it's already running."
+            _t("Umberto requires a running [Qdrant](https://qdrant.tech) instance. If you used the installer, it's already running.")
         )
         _url_input = st.text_input(
             _t("Qdrant URL"),
@@ -382,27 +457,27 @@ def _wizard() -> None:
                 st.session_state["_wizard_step"] = 3
                 st.rerun()
 
-        st.caption("You can also click Skip setup (top right) and configure Qdrant later in Settings.")
+        st.caption(_t("You can also click Skip setup (top right) and configure Qdrant later in Settings."))
 
     # ------------------------------------------------------------------
     # Step 3 — First collection
     # ------------------------------------------------------------------
     elif step == 3:
         st.subheader(_t("Step 3 — Create your first collection"))
-        st.markdown("A collection groups documents that share an embedding model and Qdrant namespace.")
+        st.markdown(_t("A collection groups documents that share an embedding model and Qdrant namespace."))
 
         _mgr = _get_collection_manager()
         _existing = _mgr.get_collections_list()
 
         if _existing:
-            st.info(f"Collections already exist: {', '.join(_existing)}. You can add another or continue.")
+            st.info(_t("Collections already exist: {names}. You can add another or continue.", names=", ".join(_existing)))
 
-        _name = st.text_input(_t("Collection name"), placeholder="e.g. Zotero", key="_wiz_col_name")
+        _name = st.text_input(_t("Collection name"), placeholder=_t("e.g. Zotero"), key="_wiz_col_name")
         _desc = st.text_input(_t("Description (optional)"), key="_wiz_col_desc")
         _src  = st.text_input(
             _t("Source folder"),
             placeholder="C:\\Users\\You\\Documents",
-            help="The folder Umberto will index. You can change this later.",
+            help=_t("The folder Umberto will index. You can change this later."),
             key="_wiz_col_src",
         )
         _model_val = st.selectbox(
@@ -447,7 +522,7 @@ def _wizard() -> None:
         _new_col = st.session_state.get("_wizard_new_collection")
 
         if _new_col:
-            st.success(f"Collection **{_new_col}** created.")
+            st.success(_t("Collection **{name}** created.", name=_new_col))
             _col_obj = _get_collection_manager().get_collection(_new_col)
             _src_hint = (
                 _col_obj.source_folders[0]
@@ -455,8 +530,7 @@ def _wizard() -> None:
                 else ""
             )
             st.markdown(
-                "The background worker will index your documents. "
-                "You can start it now or come back later via the sidebar."
+                _t("The background worker will index your documents. You can start it now or come back later via the sidebar.")
             )
             _idx_dir = st.text_input(
                 _t("Directory to index"),
@@ -521,22 +595,27 @@ def _worker_status_panel(collection: str) -> None:
         _tot = _wprogress.get("total", 0)
         _fail = _wprogress.get("failed", 0)
         _pct = (_idx / _tot) if _tot > 0 else 0.0
-        st.progress(_pct, text=f"Indexing\u2026 {_idx}/{_tot} files")
+        st.progress(_pct, text=_t("Indexing\u2026 {indexed}/{total} files", indexed=_idx, total=_tot))
         if _fail:
-            st.caption(f"{_fail} failed")
-        if st.button("Cancel", key="cancel_indexing"):
+            st.caption(_t("{count} failed", count=_fail))
+        if st.button(_t("Cancel"), key="cancel_indexing"):
             worker_client.cancel_current_job()
             st.rerun()
     elif _wstate == "error":
         _err = _wstatus.get("last_error", "unknown error")
-        st.error(f"Worker error: {_err}")
+        st.error(_t("Worker error: {error}", error=_err))
     elif _wstate == "idle":
-        st.caption("\u25cf Worker idle \u2014 ready for jobs")
+        _src = ""
+        if worker_client.is_service_running():
+            _src = _t(" (managed by UmbertoIndexer service)")
+        elif worker_client.is_worker_running():
+            _src = _t(" (background process)")
+        st.caption(_t("Worker idle") + _src + _t(" \u2014 ready for jobs"))
     else:
-        if worker_client.is_worker_running():
-            st.caption("\u27f3 Worker starting\u2026")
+        if worker_client.is_worker_running() or worker_client.is_service_running():
+            st.caption(_t("Worker starting\u2026"))
         else:
-            st.caption("\u25cb Worker not running \u2014 will start on demand")
+            st.caption(_t("Worker not running \u2014 will start on demand"))
 
     _col_r, _col_btn = st.columns([3, 1])
     with _col_btn:
@@ -554,8 +633,13 @@ def _worker_status_panel(collection: str) -> None:
                 resume=rsm,
             )
             worker_client.ensure_worker_running()
-            st.success(_t("Indexing job queued."))
+            st.session_state["_indexing_flash"] = _t("Indexing job queued.")
             st.rerun(scope="app")
+
+    # Render any preserved flash message from a previous button press.
+    _flash = st.session_state.pop("_indexing_flash", None)
+    if _flash:
+        st.success(_flash)
 
 
 # ---------------------------------------------------------------------------
@@ -620,13 +704,55 @@ with col2:
 with st.sidebar:
     _worker_status_panel(collection=selected_collection)
 
-if st.sidebar.button("↺ Reload Search Engine"):
-    _get_index_service.clear()
-    # Reset pagination state so the next search starts from page 0
-    st.session_state.pop("results_page", None)
-    st.session_state.pop("_search_query_key", None)
-    st.toast(_t("Search engine reloaded."), icon="🔄")
-    st.rerun()
+    # ------------------------------------------------------------------
+    # Service management (Windows only)
+    # ------------------------------------------------------------------
+    _svc_installed = worker_client.is_service_installed()
+    _svc_running = worker_client.is_service_running()
+    if _svc_installed:
+        _svc_label = _t("UmbertoIndexer is {status}", status=_t("running") if _svc_running else _t("stopped"))
+        with st.expander(f"\u2699\uFE0F {_svc_label}", expanded=not _svc_running):
+            _c1, _c2 = st.columns(2)
+            with _c1:
+                if _svc_running:
+                    if st.button(_t("Stop service"), key="stop_service", use_container_width=True):
+                        ok, err = worker_client.stop_service()
+                        if not ok:
+                            st.session_state["_svc_last_err"] = err
+                        st.rerun()
+                else:
+                    if st.button(_t("Start service"), key="start_service", use_container_width=True):
+                        ok, err = worker_client.start_service()
+                        if not ok:
+                            st.session_state["_svc_last_err"] = err
+                        st.rerun()
+            with _c2:
+                if st.button(_t("Remove"), key="remove_service", use_container_width=True):
+                    ok, err = worker_client.remove_service()
+                    if not ok:
+                        st.session_state["_svc_last_err"] = err
+                    else:
+                        st.rerun()
+
+        # Show error from last action if any
+        _svc_last_err = st.session_state.pop("_svc_last_err", None)
+        if _svc_last_err:
+            st.error(_svc_last_err)
+        # Show status flash only when state actually changed after rerun
+        _svc_was = st.session_state.get("_svc_was_running")
+        if _svc_was is not None and _svc_was != _svc_running:
+            msg = _t("Service started") if _svc_running else _t("Service stopped")
+            st.success(msg)
+        st.session_state["_svc_was_running"] = _svc_running
+    else:
+        with st.expander(_t("Install service\u2026")):
+            st.caption(_t("Installs the indexing worker as a Windows service so it stays running in the background, even after reboot. Requires Administrator privileges."))
+            if st.button(_t("Install & Start"), key="install_service", use_container_width=True):
+                ok, err = worker_client.install_service()
+                if ok:
+                    st.rerun()
+                else:
+                    st.error(f"Failed to install service: {err}")
 
 # ---------------------------------------------------------------------------
 # Main content
@@ -641,10 +767,10 @@ st.title(f" {selected_collection}")
 if not st.session_state.get("_embedding_warmed"):
     try:
         _svc = _collection_index_service(selected_collection)
-        with st.spinner("Loading embedding model…"):
+        with st.spinner(_t("Loading embedding model\u2026")):
             _svc._ensure_embedding_loaded()
     except Exception as _e:
-        st.warning(f"Embedding model could not be loaded ({_e}). Semantic search will be unavailable.")
+        st.warning(_t("Embedding model could not be loaded ({error}). Semantic search will be unavailable.", error=str(_e)))
     st.session_state["_embedding_warmed"] = True
 
 tab_search, tab_documents, tab_collections, tab_settings = st.tabs(
@@ -757,7 +883,7 @@ with tab_search:
                         results = []
 
         except Exception as e:
-            st.error(f"Search error: {e}")
+            st.error(_t("Search error: {error}", error=e))
             results = []
 
     st.divider()
@@ -766,7 +892,7 @@ with tab_search:
         has_more = len(results) >= _PAGE_SIZE
 
         if results:
-            st.write(f"**Page {page + 1}**" + ("" if has_more else " — end of results"))
+            st.write(f"**Page {page + 1}**" + ("" if has_more else _t(" \u2014 end of results")))
 
             for local_i, result in enumerate(results):
                 i = offset + local_i + 1  # stable 1-based global index for widget keys
@@ -781,7 +907,13 @@ with tab_search:
                             col_open, col_preview = st.columns([1, 4])
                             with col_open:
                                 if st.button(_t("Open"), key=f"open_{i}"):
-                                    os.startfile(file_path)
+                                    import subprocess
+                                    subprocess.Popen(
+                                        ["start", "", file_path],
+                                        shell=True,
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL,
+                                    )
                             with col_preview:
                                 if st.button(_t("Preview"), key=f"preview_btn_{i}"):
                                     st.session_state[f"show_preview_{i}"] = not st.session_state.get(f"show_preview_{i}", False)
@@ -791,7 +923,7 @@ with tab_search:
                                             text = _extract_preview(file_path)
                                             st.text_area(_t("Content"), text, height=200, key=f"preview_{i}")
                                         except Exception as e:
-                                            st.error(f"Preview error: {e}")
+                                            st.error(_t("Preview error: {error}", error=e))
                         else:
                             st.caption(_t("File not found"))
 
@@ -807,15 +939,15 @@ with tab_search:
             # Pagination controls — always shown when there is a query
             col_prev, col_info, col_next = st.columns([1, 2, 1])
             with col_prev:
-                if st.button("← Previous", disabled=page == 0, key="page_prev"):
+                if st.button(_t("\u2190 Previous"), disabled=page == 0, key="page_prev"):
                     st.session_state["results_page"] = page - 1
                     st.rerun()
             with col_info:
-                st.write(f"Page {page + 1}")
+                st.write(_t("Page {n}", n=page + 1))
                 if not has_more:
                     st.caption(_t("No more results"))
             with col_next:
-                if st.button("Next →", disabled=not has_more, key="page_next"):
+                if st.button(_t("Next \u2192"), disabled=not has_more, key="page_next"):
                     st.session_state["results_page"] = page + 1
                     st.rerun()
 
@@ -824,7 +956,7 @@ with tab_search:
                 st.info(_t("No more results on this page. Use ← Previous to go back."))
                 col_prev2, _ = st.columns([1, 3])
                 with col_prev2:
-                    if st.button("← Back", key="page_prev_empty"):
+                    if st.button(_t("\u2190 Back"), key="page_prev_empty"):
                         st.session_state["results_page"] = page - 1
                         st.rerun()
             else:
@@ -846,7 +978,7 @@ with tab_documents:
         docs = index_service.get_indexed_files_fast()
 
         if docs:
-            st.write(f"**{len(docs)} documents**")
+            st.write(_t("{count} documents", count=len(docs)))
 
             filter_text = st.text_input(_t("Filter documents"), placeholder=_t("Search by name..."))
             filtered_docs = docs
@@ -867,40 +999,40 @@ with tab_documents:
             page_docs = filtered_docs[doc_start : doc_start + _DOCS_PER_PAGE]
 
             for file_path, title, chunk_count, mtime in page_docs:
-                with st.expander(f"**{title or os.path.basename(file_path)}** ({chunk_count} chunks)"):
+                with st.expander(f"**{title or os.path.basename(file_path)}** ({chunk_count}{_t(' chunks')})"):
                     st.code(file_path)
-                    st.write(f"Chunks: {chunk_count}")
+                    st.write(_t("Chunks: {count}", count=chunk_count))
                     if mtime:
-                        st.write(f"Modified: {mtime}")
+                        st.write(_t("Modified: {mtime}", mtime=mtime))
 
                     if st.button(_t("Remove"), key=f"remove_{file_path}"):
                         try:
                             doc_id = os.path.splitext(os.path.basename(file_path))[0]
                             index_service.delete_document(doc_id)
-                            st.success(f"Removed {title}")
+                            st.success(_t("Removed {title}", title=title))
                             st.rerun()
                         except Exception as e:
-                            st.error(f"Failed to remove: {e}")
+                            st.error(_t("Failed to remove: {error}", error=e))
 
-            st.write(f"Showing {doc_start + 1}–{doc_start + len(page_docs)} of {total_docs} documents")
+            st.write(_t("Showing {start}\u2013{end} of {total} documents", start=doc_start + 1, end=doc_start + len(page_docs), total=total_docs))
 
             if total_doc_pages > 1:
                 dc1, dc2, dc3 = st.columns([1, 2, 1])
                 with dc1:
-                    if st.button("← Prev", disabled=doc_page == 0, key="doc_page_prev"):
+                    if st.button(_t("← Prev"), disabled=doc_page == 0, key="doc_page_prev"):
                         st.session_state["docs_page"] = doc_page - 1
                         st.rerun()
                 with dc2:
-                    st.write(f"Page {doc_page + 1} / {total_doc_pages}")
+                    st.write(_t("Page {page} / {total}", page=doc_page + 1, total=total_doc_pages))
                 with dc3:
-                    if st.button("Next →", disabled=doc_page >= total_doc_pages - 1, key="doc_page_next"):
+                    if st.button(_t("Next →"), disabled=doc_page >= total_doc_pages - 1, key="doc_page_next"):
                         st.session_state["docs_page"] = doc_page + 1
                         st.rerun()
         else:
             st.info(_t("No documents indexed yet. Use the sidebar to index documents."))
 
     except Exception as e:
-        st.error(f"Error loading documents: {e}")
+        st.error(_t("Error loading documents: {error}", error=e))
 
 # ---------------------------------------------------------------------------
 # Collections Tab
@@ -925,29 +1057,29 @@ with tab_collections:
                 try:
                     _meta = json.loads(_meta_path.read_text(encoding="utf-8"))
                     doc_count = len(_meta.get("indexed_files", []))
-                    count_label = "documents"
+                    count_label = _t(" documents")
                 except FileNotFoundError:
                     # No sidecar — query the already-cached index service for Qdrant's
                     # own point count (chunks, not unique files, but better than 0).
                     _svc = _get_index_service(col.name, embedding_model=col.embedding_model)
                     _qinfo = _svc.qdrant.client.get_collection(col.name) if _svc.qdrant else None
                     doc_count = int(_qinfo.points_count or 0) if _qinfo else 0
-                    count_label = "chunks"
+                    count_label = _t(" chunks")
             except Exception as e:
                 doc_count = 0
-                count_label = "documents"
+                count_label = _t(" documents")
                 logger.debug("Could not load doc count for collection %s: %s", col.name, e)
 
             expander_title = f"**{col.name}** ({doc_count} {count_label})"
             with st.expander(expander_title):
                 # Collection metadata
-                st.write(f"**Created:** {col.created_at}")
+                st.write(_t("**Created:**") + f" {col.created_at}")
                 if col.description:
-                    st.write(f"**Description:** {col.description}")
+                    st.write(_t("**Description:**") + f" {col.description}")
                 
                 # Show source folders (not the full document list - that's too heavy for UI)
                 if col.source_folders:
-                    st.write(f"**Source Folders:**")
+                    st.write(_t("**Source Folders:**"))
                     for folder in col.source_folders:
                         st.code(folder, language=None)
                 else:
@@ -956,16 +1088,13 @@ with tab_collections:
                 # Embedding model display + inline editor
                 _current_model = col.embedding_model or ""
                 _model_display = _MODEL_LABELS.get(_current_model, _current_model or "Default")
-                st.write(f"**Embedding Model:** {_model_display}")
+                st.write(_t("**Embedding Model:**") + f" {_model_display}")
 
-                with st.expander(_t("Change embedding model…")):
-                    st.caption(
-                        "⚠️ Changing the model requires re-indexing all documents in this collection "
-                        "because vector dimensions may differ."
-                    )
+                with st.expander(_t("Change embedding model\u2026")):
+                    st.caption(_t("\u26a0\ufe0f Changing the model requires re-indexing all documents in this collection because vector dimensions may differ."))
                     _model_idx = _MODEL_VALUES.index(_current_model) if _current_model in _MODEL_VALUES else 0
                     _new_model_val = st.selectbox(
-                        "Model",
+                        _t("Model"),
                         options=_MODEL_VALUES,
                         format_func=lambda v: _MODEL_LABELS.get(v, v or "Default"),
                         index=_model_idx,
@@ -975,9 +1104,9 @@ with tab_collections:
                     if _new_model_val not in _MODEL_VALUES[:-1]:
                         # Allow typing a custom HuggingFace model ID
                         _custom_model = st.text_input(
-                            "Custom model ID",
+                            _t("Custom model ID"),
                             value=_current_model if _current_model not in _model_values else "",
-                            placeholder="org/model-name",
+                            placeholder=_t("org/model-name"),
                             key=f"model_custom_{col.name}",
                         )
                     _save_model = _custom_model.strip() if _custom_model.strip() else _new_model_val
@@ -986,7 +1115,7 @@ with tab_collections:
                         _get_all_collections.clear()
                         _get_index_service.clear()
                         st.session_state["_collection_flash"] = {
-                            "message": f"Embedding model updated for '{col.name}'.",
+                            "message": _t("Embedding model updated for '{name}'.", name=col.name),
                             "icon": "✅",
                         }
                         st.rerun()
@@ -1002,13 +1131,13 @@ with tab_collections:
                 with c2:
                     if st.button(_t("Delete"), key=f"delete_{col.name}", type="secondary"):
                         if col.is_default_collection:
-                            st.warning(f"The default collection '{col.name}' cannot be deleted.")
+                            st.warning(_t("The default collection '{name}' cannot be deleted.", name=col.name))
                         else:
                             collection_manager.delete_collection(col.name)
                             _get_all_collections.clear()
                             _get_collections_list.clear()
                             st.session_state["_collection_flash"] = {
-                                "message": f"Collection '{col.name}' deleted.",
+                                "message": _t("Collection '{name}' deleted.", name=col.name),
                                 "icon": "🗑️",
                             }
                             st.rerun()
@@ -1019,7 +1148,7 @@ with tab_collections:
 
     st.subheader(_t("Create Collection"))
     new_name = st.text_input(_t("Collection name"))
-    new_desc = st.text_input(_t("Description (optional)"), placeholder="Leave empty to skip")
+    new_desc = st.text_input(_t("Description (optional)"), placeholder=_t("Leave empty to skip"))
     new_model_val = st.selectbox(
         _t("Embedding model"),
         options=_MODEL_VALUES,
@@ -1029,8 +1158,8 @@ with tab_collections:
     new_model_custom = ""
     if new_model_val == "" or new_model_val not in _MODEL_VALUES[1:]:
         new_model_custom = st.text_input(
-            "Custom model ID (optional)",
-            placeholder="org/model-name — leave empty to use default",
+            _t("Custom model ID (optional)"),
+            placeholder=_t("org/model-name \u2014 leave empty to use default"),
             key="new_col_model_custom",
         )
     new_model = new_model_custom.strip() or new_model_val or None
@@ -1043,7 +1172,7 @@ with tab_collections:
                 embedding_model=new_model,
             )
             collection_manager.add_collection(new_collection)
-            st.success(f"Collection '{new_name}' created!")
+            st.success(_t("Collection '{name}' created!", name=new_name))
             _get_all_collections.clear()
             _get_collections_list.clear()
             st.rerun()
@@ -1057,34 +1186,33 @@ with tab_collections:
 with tab_settings:
     st.subheader(_t("Data Directory"))
     st.markdown(
-        "All indices, collections, and worker state are stored here. "
-        "Change this if your default drive has limited space."
+        _t("All indices, collections, and worker state are stored here. Change this if your default drive has limited space.")
     )
 
-    st.info(f"**Active:** `{_APP_DATA_DIR}`\n\n**Settings file:** `{_SETTINGS_FILE}`")
+    st.info(_t("**Active:** `{active}`\n\n**Settings file:** `{file}`", active=str(_APP_DATA_DIR), file=str(_SETTINGS_FILE)))
 
     new_data_dir = st.text_input(
         _t("Data directory path"),
         value=str(_APP_DATA_DIR),
-        help="Enter an absolute path. The app must be restarted for the change to take effect.",
+        help=_t("Enter an absolute path. The app must be restarted for the change to take effect."),
         key="settings_data_dir_input",
     )
 
     if st.button(_t("Save settings"), key="settings_save_data_dir"):
         _p = Path(new_data_dir.strip())
         if not _p.is_absolute():
-            st.error("Path must be absolute (e.g. D:\\Umberto\\data).")
+            st.error(_t("Path must be absolute (e.g. D:\\\\Umberto\\\\data)."))
         elif str(_p) == str(_APP_DATA_DIR):
-            st.info("No change — already using that directory.")
+            st.info(_t("No change \u2014 already using that directory."))
         else:
             _save_data_dir(_p)
-            st.success(f"Saved. Restart the app to apply the new data directory: `{_p}`")
+            st.success(_t("Saved. Restart the app to apply the new data directory: `{path}`", path=str(_p)))
             st.info(
-                "After restarting, run the migration script if you want to move existing data:\n\n"
+                _t("After restarting, run the migration script if you want to move existing data:") + "\n\n"
                 "```\n.venv\\Scripts\\python scripts/migrate_data_dir.py\n"
                 ".venv\\Scripts\\python scripts/migrate_data_dir.py --confirm\n```"
             )
 
 # Footer
 st.divider()
-st.caption("Umberto - GPU-Accelerated Semantic Search | Built with Streamlit")
+st.caption(_t("Umberto - GPU-Accelerated Semantic Search | Built with Streamlit"))

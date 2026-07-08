@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# ===========================================================================
+# Umberto CLI wrapper for WSL2
+#
+# Invokes the Windows Python interpreter to run Umberto commands,
+# converting WSL/Linux paths to Windows paths transparently.
+#
+# Usage (from WSL2 bash):
+#   ./umberto search "quantum computing"
+#   ./umberto search -k "machine learning" --json
+#   ./umberto list --json
+#   ./umberto doc-get --doc-id doc_abc123
+#   ./umberto doc-pull --doc-id doc_abc123
+#
+# Install in PATH (optional):
+#   ln -sf "$(pwd)/umberto" ~/.local/bin/umberto
+#
+# Environment variables:
+#   UMBERTO_PYTHON   Windows Python interpreter (default: python.exe)
+#   UMBERTO_DATA_DIR Data directory override (passed through to Umberto)
+# ===========================================================================
+set -euo pipefail
+
+# Resolve the project root (directory containing this script)
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# Convert WSL path to Windows path using wslpath (built-in on WSL2)
+# Falls back to sed-based conversion if wslpath is unavailable
+if command -v wslpath &>/dev/null; then
+    WIN_SCRIPT_DIR="$(wslpath -w "$SCRIPT_DIR")"
+else
+    WIN_SCRIPT_DIR="$(echo "$SCRIPT_DIR" | sed 's|^/mnt/\([a-z]\)|\U\1:|;s|/|\\|g')"
+fi
+
+CLI_MODULE="$WIN_SCRIPT_DIR\\src\\cli\\commands.py"
+
+# Validate the CLI module exists
+if [ ! -f "$SCRIPT_DIR/src/cli/commands.py" ]; then
+    echo "ERROR: Umberto CLI not found at $CLI_MODULE" >&2
+    echo "Run this script from the Umberto project root." >&2
+    exit 1
+fi
+
+# Python interpreter — configurable via UMBERTO_PYTHON env var
+PYTHON="${UMBERTO_PYTHON:-python.exe}"
+
+# Show help if no arguments
+if [ $# -eq 0 ]; then
+    exec "$PYTHON" "$CLI_MODULE" --help
+fi
+
+# Run the CLI, passing through all arguments
+exec "$PYTHON" "$CLI_MODULE" "$@"

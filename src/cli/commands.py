@@ -20,6 +20,9 @@ from src.services.index_service import UnifiedIndexService, IndexConfig
 from src.models.checkpoint import CheckpointConfig
 from src.config import LOGS_DIR as _LOGS_DIR
 
+# Search & retrieval commands (agent-facing subcommands)
+from src.cli.search_commands import create_search_parsers
+
 
 def setup_logging(verbose: bool = False) -> None:
     """Configure logging for CLI output."""
@@ -606,6 +609,9 @@ def create_parser() -> argparse.ArgumentParser:
         help='Use local file storage instead of Docker'
     )
 
+    # Search & retrieval commands (agent-facing)
+    create_search_parsers(subparsers)
+
     return parser
 
 
@@ -629,6 +635,8 @@ def cli():
         return cmd_rebuild_keyword(args)
     elif args.command == 'deduplicate':
         return cmd_deduplicate(args)
+    elif hasattr(args, 'func'):
+        return args.func(args)
     else:
         parser.print_help()
         return 1

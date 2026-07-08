@@ -430,9 +430,12 @@ class UnifiedIndexService:
                 reserved = torch.cuda.memory_reserved(0)
                 available = total_memory - reserved
 
-                # Estimate model memory (rough approximation)
-                # MiniLM ~90MB, E5-Large ~420MB, BGE-M3 ~390MB
-                model_size_estimate_mb = 200  # Conservative estimate
+                # Estimate model memory from the actual loaded model parameters
+                model_bytes = 0
+                if hasattr(self, 'embedding_model') and self.embedding_model is not None:
+                    for param in self.embedding_model.parameters():
+                        model_bytes += param.numel() * param.element_size()
+                model_size_estimate_mb = max(model_bytes / (1024 * 1024), 50)
 
                 # Use 50% of available memory for batches (conservative to avoid
                 # heap corruption from CUDA allocator overcommit on Windows)
@@ -578,6 +581,11 @@ class UnifiedIndexService:
             batch = texts[i : i + batch_size]
             embeddings = self._encode_with_oom_retry(batch, batch_size)
             all_embeddings.append(embeddings)
+            # Periodically clear CUDA cached memory between batches to prevent
+            # heap fragmentation from triggering false OOMs.
+            if self.embedding_device and self.embedding_device.startswith("cuda"):
+                import torch
+                torch.cuda.empty_cache()
 
         return (
             all_embeddings[0] if len(all_embeddings) == 1 else np.vstack(all_embeddings)
@@ -716,6 +724,7 @@ class UnifiedIndexService:
                         "chunk_id": c["chunk_id"],
                         "file_path": c["file_path"],
                         "title": c["title"],
+                        "text": c["text"],
                         "mtime": file_mtime,
                         "metadata": {**c["metadata"], **extracted.metadata},
                     }
@@ -947,6 +956,7 @@ class UnifiedIndexService:
                         "chunk_id": chunk["chunk_id"],
                         "file_path": chunk["file_path"],
                         "title": chunk["title"],
+                        "text": chunk["text"],
                         "metadata": {**chunk.get("metadata", {}), **extracted_metadata},
                     })
 

@@ -115,6 +115,7 @@ class JobQueue:
     def __init__(self, jobs_file: Path):
         self._path = jobs_file
         self._lock = threading.Lock()
+        self._cache: Optional[tuple[float, dict]] = None  # (mtime, data)
         self._ensure_file()
 
     def _ensure_file(self) -> None:
@@ -123,15 +124,30 @@ class JobQueue:
             self._atomic_write({"version": 1, "jobs": []})
 
     def _read(self) -> dict:
+        # Cache the parsed file and only re-read when its mtime has changed.
+        # This eliminates the full-JSON parse on every 2-second idle poll.
+        try:
+            current_mtime = self._path.stat().st_mtime
+            if self._cache is not None and self._cache[0] == current_mtime:
+                return self._cache[1]
+        except OSError:
+            pass
+
         lock_path = str(self._path.with_suffix(".lock"))
         try:
             with file_lock(lock_path), open(self._path, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            try:
+                self._cache = (self._path.stat().st_mtime, data)
+            except OSError:
+                pass
+            return data
         except (FileNotFoundError, json.JSONDecodeError, OSError):
             return {"version": 1, "jobs": []}
 
     def _atomic_write(self, data: dict) -> None:
         """Write to a temp file then rename — atomic on all platforms."""
+        self._cache = None  # Invalidate any cached read
         lock_path = str(self._path.with_suffix(".lock"))
         tmp = self._path.with_suffix(".tmp")
         with file_lock(lock_path):

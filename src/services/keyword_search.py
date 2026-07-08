@@ -188,14 +188,17 @@ class TantivySearch:
                     added += 1
                 return added
 
-            # First, delete existing documents with same chunk_id to avoid duplicates
-            chunk_ids = [doc.get("chunk_id", "") for doc in docs if doc.get("chunk_id")]
-            if chunk_ids:
-                deleted = self._delete_by_chunks(chunk_ids)
+            # First, delete existing documents with same chunk_id to avoid duplicates.
+            # Delete + insert share a single writer so there is only one commit
+            # instead of two.
+            with self._index.writer() as writer:
+                chunk_ids = [doc.get("chunk_id", "") for doc in docs if doc.get("chunk_id")]
+                deleted = 0
+                for chunk_id in chunk_ids:
+                    deleted += writer.delete_documents_by_term("chunk_id", chunk_id)
                 if deleted > 0:
                     logger.info(f"Deleted {deleted} duplicate docs from Tantivy before re-indexing")
 
-            with self._index.writer() as writer:
                 added = 0
                 for doc in docs:
                     try:
@@ -370,29 +373,6 @@ class TantivySearch:
         except Exception as e:
             logger.error(f"Delete failed: {e}")
             return 0
-
-    def _delete_by_chunks(self, chunk_ids: List[str]) -> int:
-        """Delete specific chunks by chunk_id (for deduplication)."""
-        try:
-            if not self._use_tantivy:
-                before = len(self._in_memory_docs)
-                self._in_memory_docs = [d for d in self._in_memory_docs if d.get("chunk_id") not in chunk_ids]
-                return before - len(self._in_memory_docs)
-
-            total_deleted = 0
-            with self._index.writer() as writer:
-                for chunk_id in chunk_ids:
-                    deleted = writer.delete_documents_by_term("chunk_id", chunk_id)
-                    total_deleted += deleted
-            self._index.reload()
-            return total_deleted
-        except Exception as e:
-            logger.error(f"Chunk delete failed: {e}")
-            return 0
-
-    def delete_by_chunk_id(self, chunk_id: str) -> int:
-        """Delete a single chunk by chunk_id. Alias for compatibility."""
-        return self._delete_by_chunks([chunk_id])
 
     def optimize(self) -> None:
         """Optimize index for better search performance."""

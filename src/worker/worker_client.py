@@ -30,6 +30,140 @@ _WORKER_SCRIPT = _HERE.parent / "indexing_worker.py"
 from src.config import JOBS_FILE as _JOBS_FILE, STATUS_FILE as _STATUS_FILE, LOCK_FILE as _LOCK_FILE
 from src.utils.file_lock import file_lock
 
+_SERVICE_NAME = "UmbertoIndexer"
+
+
+def is_service_installed() -> bool:
+    """Return True if the UmbertoIndexer Windows service exists."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import win32serviceutil
+        return win32serviceutil.QueryServiceStatus(_SERVICE_NAME)[1] != 0
+    except Exception:
+        return False
+
+
+def is_service_running() -> bool:
+    """Return True if the UmbertoIndexer Windows service is currently running."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import win32serviceutil
+        status = win32serviceutil.QueryServiceStatus(_SERVICE_NAME)[1]
+        # SERVICE_RUNNING == 4
+        return status == 4
+    except Exception:
+        return False
+
+
+_SERVICE_SCRIPT = str(_PROJECT_ROOT / "scripts" / "service_windows.py")
+
+
+def install_service() -> tuple[bool, str]:
+    """Install and start the UmbertoIndexer Windows service.
+    Requires Administrator privileges (elevates via shell).
+    Returns (ok, error_message)."""
+    if sys.platform != "win32":
+        return False, "Not on Windows"
+    try:
+        subprocess.run(
+            [sys.executable, _SERVICE_SCRIPT, "install"],
+            check=True, capture_output=True, timeout=30,
+        )
+        subprocess.run(
+            ["net", "start", _SERVICE_NAME],
+            check=True, capture_output=True, timeout=30,
+        )
+        return True, ""
+    except subprocess.CalledProcessError as e:
+        return False, e.stderr.decode("utf-8", errors="replace").strip() or str(e)
+    except Exception as e:
+        return False, str(e)
+
+
+def start_service() -> tuple[bool, str]:
+    """Start the UmbertoIndexer service if installed but not running.
+    Returns (ok, error_message)."""
+    if sys.platform != "win32":
+        return False, "Not on Windows"
+    try:
+        result = subprocess.run(
+            ["net", "start", _SERVICE_NAME],
+            check=False, capture_output=True, timeout=30,
+        )
+        stdout = result.stdout.decode("utf-8", errors="replace")
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        # net start returns 2 when already running — treat as success
+        if result.returncode in (0, 2):
+            # Give the service a moment to reach SERVICE_RUNNING
+            import time
+            for _ in range(20):
+                if is_service_running():
+                    return True, ""
+                time.sleep(0.5)
+            # Poll exhausted — check one final time
+            if is_service_running():
+                return True, ""
+            return False, "Service did not reach running state. Check the Windows Event Log."
+        return False, (stderr or stdout or f"Exit code {result.returncode}").strip()
+    except subprocess.TimeoutExpired:
+        return False, "Command timed out"
+    except Exception as e:
+        return False, str(e)
+
+
+def stop_service() -> tuple[bool, str]:
+    """Stop the UmbertoIndexer service if running.
+    Returns (ok, error_message)."""
+    if sys.platform != "win32":
+        return False, "Not on Windows"
+    try:
+        result = subprocess.run(
+            ["net", "stop", _SERVICE_NAME],
+            check=False, capture_output=True, timeout=30,
+        )
+        stdout = result.stdout.decode("utf-8", errors="replace")
+        stderr = result.stderr.decode("utf-8", errors="replace")
+        # net stop returns 2 when already stopped — treat as success
+        if result.returncode in (0, 2):
+            # Give the service a moment to reach SERVICE_STOPPED
+            import time
+            for _ in range(20):
+                if not is_service_running():
+                    return True, ""
+                time.sleep(0.5)
+            return True, ""
+        return False, (stderr or stdout or f"Exit code {result.returncode}").strip()
+    except subprocess.TimeoutExpired:
+        return False, "Command timed out"
+    except Exception as e:
+        return False, str(e)
+
+
+def remove_service() -> tuple[bool, str]:
+    """Stop and remove the UmbertoIndexer service.
+    Requires Administrator privileges.
+    Returns (ok, error_message)."""
+    if sys.platform != "win32":
+        return False, "Not on Windows"
+    try:
+        subprocess.run(
+            ["net", "stop", _SERVICE_NAME],
+            check=False, capture_output=True, timeout=30,
+        )
+        result = subprocess.run(
+            [sys.executable, _SERVICE_SCRIPT, "remove"],
+            check=False, capture_output=True, timeout=30,
+        )
+        if result.returncode == 0:
+            return True, ""
+        return False, result.stderr.decode("utf-8", errors="replace").strip() or f"Exit code {result.returncode}"
+    except subprocess.TimeoutExpired:
+        return False, "Command timed out"
+    except Exception as e:
+        return False, str(e)
+
 
 # ---------------------------------------------------------------------------
 # Public API
