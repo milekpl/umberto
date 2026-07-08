@@ -66,6 +66,23 @@ def test_extract_preview_success(monkeypatch, tmp_path):
 
     assert streamlit_app._extract_preview(str(path)) == "hello world"
 
+
+def test_translation_polish(monkeypatch):
+    monkeypatch.setattr(streamlit_app, "_get_ui_language", lambda: "pl")
+    assert streamlit_app._t("Search") == "Szukaj"
+    assert streamlit_app._t("Settings") == "Ustawienia"
+    assert streamlit_app._t("Language") == "Język"
+
+
+def test_translation_fallback(monkeypatch):
+    monkeypatch.setattr(streamlit_app, "_get_ui_language", lambda: "pl")
+    assert streamlit_app._t("Untranslated sample") == "Untranslated sample"
+
+
+def test_translation_formatting(monkeypatch):
+    monkeypatch.setattr(streamlit_app, "_get_ui_language", lambda: "en")
+    assert streamlit_app._t("Hello {name}", name="World") == "Hello World"
+
 # Run tests with: pytest tests/test_gui.py -v --tb=short
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
