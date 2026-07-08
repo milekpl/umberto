@@ -1,36 +1,34 @@
 # Umberto - GPU-Accelerated Semantic Document Search
 
-![Icon](ic_launcher.png) 
+![Icon](ic_launcher.png)
 
-A local desktop application for semantic search over multilingual documents using GPU-accelerated vector embeddings and cosine similarity.
+A local document search application with dual-index architecture: vector embeddings (GPU-accelerated) + BM25 keyword search for hybrid retrieval.
 
 ## Features
 
+- **Hybrid Search**: Semantic (vector) + BM25 keyword fusion with configurable weights
 - **GPU-Accelerated**: NVIDIA CUDA support with automatic CPU fallback
-- **Adaptive Batching**: Dynamic batch sizing based on memory availability
-- **Mixed Precision**: AMP support for 2-4x memory savings
+- **Cross-Lingual**: English, Polish, and 50+ languages (paraphrase-multilingual-MiniLM)
+- **Multi-Format**: PDF, DOCX, EPUB, ODT, DJVU, TXT, MD, HTML
+- **Persistent Storage**: Qdrant vector DB + Tantivy full-text index on disk
+- **Durable Indexing**: Checkpoint-based batch indexing with resume
+- **Agent-Friendly CLI**: JSON output for AI agent integration (Command Code, Claude Code, MCP)
+- **Web UI**: Streamlit-based GUI for visual search and collection management
 - **Local Processing**: 100% local - no cloud dependencies
-- **Multilingual**: Polish and English document support
-- **Multi-Format**: PDF, DOCX, EPUB, TXT, Markdown, HTML support
-- **Semantic Search**: State-of-the-art embeddings with BAAI/bge-m3
-- **Smart Chunking**: Configurable document chunking with overlap
-- **Memory-Aware**: OOM handling with graceful degradation
-- **Real-time Monitoring**: GPU memory and processing status
-- **CLI Interface**: Command-line indexing for automation
-- **Durable Indexing**: Checkpoint-based indexing with resume support
-- **Smart Sync**: Only index new files with `--new-only` flag
+- **Memory-Aware**: Adaptive batch sizing and OOM recovery
 
 ## Requirements
 
 ### Hardware
 - **Python**: 3.10+
-- **RAM**: 8GB minimum, 16GB recommended
-- **GPU**: Optional - CUDA 12.1 capable (4GB+ VRAM for best performance)
-- **Storage**: 10GB minimum, 20GB recommended
+- **RAM**: 8GB min, 16GB recommended
+- **GPU**: Optional - CUDA 12.1 capable (4GB+ VRAM for best quality)
+- **Storage**: 10GB min, 20GB recommended
 
 ### Software
-- PyTorch 2.0+ with CUDA support (optional)
-- Streamlit for web GUI
+- **Docker**: Qdrant vector database
+- PyTorch 2.0+ with CUDA (optional, for GPU)
+- Streamlit (optional, for Web UI)
 
 ## Quick Start
 
@@ -40,336 +38,333 @@ git clone https://github.com/umberto/umberto.git
 cd umberto
 python -m venv .venv
 .venv\Scripts\activate  # Windows
-# or: source .venv/bin/activate  # Linux/macOS
+# source .venv/bin/activate  # Linux/macOS
 ```
 
 ### 2. Install Dependencies
 ```bash
 pip install -r requirements.txt
 
-# For GPU support (CUDA 12.1), also install:
+# For GPU support (CUDA 12.1):
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
 ```
 
 ### 3. Start Qdrant (Required)
 
-Qdrant runs in Docker and stores the vector database.
+Choose one:
 
 ```bash
-# Start Qdrant container
-docker run -d --name qdrant -p 6333:6333 -p 6334:6334 -v qdrant_storage:/qdrant/storage qdrant/qdrant
+# Option A: Qdrant only (docker run — lightweight, 1 container)
+docker run -d --name qdrant -p 6333:6333 -p 6334:6334 \
+  -v qdrant_storage:/qdrant/storage qdrant/qdrant
+
+# Option B: All services via Docker Compose (Qdrant + worker + Streamlit UI)
+docker compose up -d
 ```
 
-Or use the provided script:
+Windows users can double-click `start_qdrant_docker.bat` (runs option B).
+
+### 4. Index Documents
 ```bash
-# Windows
-start_qdrant_docker.bat
+python -m src.cli.commands index --input-dir "C:\path\to\papers" --new-only
 ```
 
-### 4. Run the Application
-
-**Running the Search Service (Console):**
+### 5. Search
 ```bash
-# Set PYTHONPATH to src directory
-set PYTHONPATH=%CD%/src
-
-# Run a search example
-python -c "
-import sys
-sys.path.insert(0, 'src')
-from src.services.index_service import UnifiedIndexService
-from src.core.model_loader import ModelLoader
-
-# Initialize
-loader = ModelLoader(tier='low')  # Uses all-MiniLM-L6-v2
-index = UnifiedIndexService()
-
-# Search
-results = index.search('your query here', top_k=5)
-for r in results:
-    print(f'{r.final_score:.3f}: {r.title}')
-"
+python -m src.cli.commands search "machine learning" --json
 ```
 
-**Run Tests to Verify Installation:**
+### 6. Run Tests
 ```bash
-# Activate venv
-.venv\Scripts\activate
-
-# Run all tests
 python -m pytest tests/ -v
+```
+
+## CLI Reference
+
+### Indexing Commands
+
+```bash
+# Index all documents from a directory
+python -m src.cli.commands index --input-dir "C:\path\to\docs"
+
+# Index only new files (skips already-indexed)
+python -m src.cli.commands index --input-dir "C:\path\to\docs" --new-only
+
+# Resume from interrupted checkpoint
+python -m src.cli.commands index --input-dir "C:\path\to\docs" --new-only --resume
+
+# Rebuild keyword index from Qdrant (no re-embedding)
+python -m src.cli.commands rebuild-keyword
+
+# Remove duplicate chunks
+python -m src.cli.commands deduplicate
+
+# Health check
+python -m src.cli.commands health
+```
+
+| Index Option | Description |
+|--------------|-------------|
+| `--input-dir` | Directory with documents to index |
+| `--collection` | Collection name (default: umberto) |
+| `--new-only` | Skip already-indexed files (smart sync) |
+| `--resume` | Resume from interrupted checkpoint |
+| `--clear-checkpoints` | Clear checkpoints before starting |
+| `--docker` | Connect to Docker Qdrant (default) |
+| `--local` | Use local file storage instead of Docker |
+| `--batch-size` | Documents per batch (default: 50) |
+| `--commit-every` | Checkpoint every N docs (default: 50) |
+| `--commit-every-seconds` | Checkpoint every N secs (default: 60) |
+| `--verbose` | Enable verbose logging |
+
+### Background Worker / Services
+
+Umberto includes a background indexing worker that picks up jobs from a file-based queue, processing one at a time.
+
+**Windows Service** (recommended):
+```bash
+scripts\install_service.bat    # Auto-elevates, installs & starts
+```
+
+**Linux systemd** (user-level):
+```bash
+scripts/install_service.sh      # Writes unit, enables with --user
+```
+
+**macOS launchd**:
+```bash
+scripts/install_service_macos.sh
+```
+
+**All platforms** — the worker is also auto-started as a detached subprocess when the GUI submits an indexing job. No manual setup needed for basic use.
+
+Worker state is communicated via JSON files in the data directory:
+- `indexing_jobs.json` — job queue
+- `worker_status.json` — live progress
+- `.worker.lock` — PID lock (single-instance guarantee)
+
+### Search & Retrieval Commands (Agent-Facing)
+
+All commands support `--json` for machine-parseable output.
+
+```bash
+# Hybrid search (semantic + BM25)
+python -m src.cli.commands search "quantum computing" --top-k 10
+
+# Fast keyword-only search (no embedding model loaded)
+python -m src.cli.commands search -k "machine learning" --json
+
+# List indexed documents
+python -m src.cli.commands list --json
+
+# Get full text by document ID
+python -m src.cli.commands doc-get --doc-id doc_abc123 --json
+
+# Get original file path by document ID
+python -m src.cli.commands doc-pull --doc-id doc_abc123 --json
+```
+
+| Search Option | Description |
+|---------------|-------------|
+| `--keyword-only`, `-k` | BM25 only (fast, skips embedding model) |
+| `--top-k N` | Max results (default: 10) |
+| `--offset N` | Pagination offset |
+| `--json` | JSON output for agents |
+| `--collection NAME` | Collection to search (default: umberto) |
+
+### WSL2 Wrapper
+
+From WSL2, use the `./umberto` script (converts paths and invokes Windows Python):
+
+```bash
+./umberto search "quantum computing" --json
+./umberto list --json
+./umberto doc-get --doc-id doc_abc123
 ```
 
 ## Web UI (Streamlit)
 
 ```bash
-# Install Streamlit
-pip install streamlit
-
-# Run the web interface
 streamlit run src/gui/streamlit_app.py
 ```
 
 Features:
-- Collection management (create, switch, delete)
-- Semantic, keyword, and hybrid search
-- Document preview and export
-- Stats display in sidebar
+- Collection management (create, rename, delete, set active)
+- Semantic, keyword, and hybrid search with pagination
+- Document preview and file opening
+- Worker status monitoring sidebar
+- First-run setup wizard
 
-## CLI Usage
+## Python API
 
-The command-line interface provides efficient indexing without the GUI.
-
-```bash
-# Index all documents from a directory
-python -m src.cli.commands index --input-dir "C:\Users\ADMIN\Zotero\storage"
-
-# Index only NEW files (smart sync - skips already indexed files)
-python -m src.cli.commands index --input-dir "C:\Users\ADMIN\Zotero\storage" --new-only
-
-# Resume from checkpoint if interrupted
-python -m src.cli.commands index --input-dir "C:\Users\ADMIN\Zotero\storage" --new-only --resume
-
-# Rebuild keyword search index from existing Qdrant data (no re-embedding)
-python -m src.cli.commands rebuild-keyword
-
-# Remove duplicate chunks by file path
-python -m src.cli.commands deduplicate
-
-# Check index health
-python -m src.cli.commands health
-
-# Manage checkpoints
-python -m src.cli.commands checkpoint        # Show checkpoint info
-python -m src.cli.commands checkpoint --clear  # Clear all checkpoints
-```
-
-### CLI Options
-
-| Option | Description |
-|--------|-------------|
-| `--input-dir` | Directory containing documents to index |
-| `--new-only` | Only index files not already in the index |
-| `--resume` | Resume from existing checkpoint |
-| `--clear-checkpoints` | Clear checkpoints before starting |
-| `--docker` | Connect to Qdrant in Docker (default) |
-| `--local` | Use local file storage instead of Docker |
-| `--batch-size` | Documents per batch (default: 50) |
-| `--commit-every` | Commit after N documents (default: 50) |
-| `--commit-every-seconds` | Commit after N seconds (default: 60) |
-| `--sync-tantivy` | Sync Tantivy after indexing (default) |
-| `--no-sync-tantivy` | Disable Tantivy sync after indexing |
-| `--verbose` | Enable verbose logging |
-
-## GUI Usage
-
-**Recommended:** Use the Streamlit Web UI - see "Web UI (Streamlit)" section above.
-
+### Index and Search
 ```python
-from src.core.gui_status import GPUStatusManager, ProgressTracker
-
-# Check GPU status
-gpu_status = GPUStatusManager()
-print(f"GPU: {gpu_status.get_status()}")
-```
-
-## API Usage
-
-### Python API
-
-```python
-from src.core.document_processor import GPUDocumentProcessor
 from src.services.index_service import UnifiedIndexService
-from src.core.model_loader import ModelLoader
 
-# Initialize components
-model_loader = ModelLoader()
-processor = GPUDocumentProcessor(model_loader=model_loader)
-index_service = UnifiedIndexService()
+index = UnifiedIndexService()
 
-# Index a document
-result = processor.process_document("document.pdf", generate_embeddings=True)
-index_service.index_document(result)
+# Index a document by file path
+result = index.index_document("/path/to/paper.pdf")
 
-# Search
-results = index_service.search("your query", top_k=10)
+# Index multiple documents (batch)
+results = index.index_documents(["/path/to/doc1.pdf", "/path/to/doc2.pdf"])
+
+# Hybrid search
+results = index.search("my query", top_k=10)
 for r in results:
-    print(f"Score: {r.final_score:.3f} | {r.title}")
+    print(f"[{r.rank}] {r.title} ({r.source}, score={r.final_score:.3f})")
 ```
 
-### Core Components
-
-#### Document Processor
+### Custom Configuration
 ```python
-from src.core.document_processor import GPUDocumentProcessor, TextExtractor, DocumentChunker
+from src.services.index_service import IndexConfig
 
-# Direct text extraction
-extractor = TextExtractor()
-text = extractor.extract("document.pdf")
-
-# Custom chunking
-chunker = DocumentChunker(chunk_size=512, chunk_overlap=50)
-chunks = chunker.chunk(text)
-```
-
-#### Search Service
-```python
-from src.services.index_service import UnifiedIndexService
-
-# Create search service
-index_service = UnifiedIndexService()
-
-# Add documents
-index_service.index_document(doc)
-
-# Search
-results = index_service.search("query", top_k=10)
-
-# Get statistics
-stats = index_service.get_stats()
-```
-
-#### Model Loader
-```python
-from src.core.model_loader import ModelLoader
-
-loader = ModelLoader(tier="high")  # high, medium, low
-embeddings = loader.encode(["text to encode"], normalize_embeddings=True)
+config = IndexConfig(
+    collection_name="my_papers",
+    embedding_model="BAAI/bge-m3",
+    qdrant_connection_mode="docker",
+    semantic_weight=0.7,
+    keyword_weight=0.3,
+)
+index = UnifiedIndexService(config)
 ```
 
 ## Configuration
 
-### Environment Variables
-```bash
-# Prefer GPU over CPU
-UMBERTO_PREFER_GPU=1
+### Data Directory
+Resolution order:
+1. `UMBERTO_DATA_DIR` env var
+2. `settings.json` "data_dir" key (set via GUI)
+3. `platformdirs` default (`%APPDATA%/Umberto` on Windows)
 
-# Enable AMP (mixed precision)
-UMBERTO_AMP_ENABLED=1
+### Qdrant Connection
+Resolution order:
+1. `QDRANT_URL` env var
+2. `settings.json` "qdrant_url" key
+3. `http://localhost:6333` (default)
 
-# Initial batch size (GPU: 64, CPU: 8)
-UMBERTO_BATCH_SIZE=64
+### Settings File
+OS config dir (roaming on Windows): `%APPDATA%/Umberto/settings.json`
 
-# Model tier: high, medium, low
-UMBERTO_MODEL_TIER=high
-```
-
-### Configuration File (`configs/default_config.json`)
 ```json
 {
-  "model": {
-    "default_tier": "high",
-    "supported_tiers": {
-      "high": { "name": "BAAI/bge-m3", "size_mb": 2200, "min_vram_gb": 4 },
-      "medium": { "name": "BAAI/bge-small-en-v1.5", "size_mb": 127, "min_vram_gb": 2 },
-      "low": { "name": "all-MiniLM-L6-v2", "size_mb": 90, "min_vram_gb": 1 }
-    }
-  },
-  "device": {
-    "prefer_gpu": true,
-    "auto_select": true,
-    "amp_enabled": true
-  },
-  "processing": {
-    "batch_sizes": { "gpu": 64, "cpu": 8 },
-    "chunk_size": 512,
-    "chunk_overlap": 50
-  }
+  "data_dir": "D:\\custom\\umberto",
+  "qdrant_url": "http://localhost:6333"
 }
 ```
 
-## Performance
+### Default Embedding Model
+`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384 dims, 50+ languages)
 
-### Model Tiers
+Alternatives configurable via `IndexConfig.embedding_model`:
+- `BAAI/bge-m3` (1024d, best quality, 4GB+ VRAM)
+- `BAAI/bge-small-en-v1.5` (384d, fast, 2GB+ VRAM)
+- `intfloat/multilingual-e5-large` (1024d, multilingual)
+- `jinaai/jina-embeddings-v3` (1024d)
 
-| Tier | Model | Parameters | VRAM | Quality |
-|------|-------|------------|------|---------|
-| High | BAAI/bge-m3 | 568M | 4GB+ | Best |
-| Medium | bge-small-en-v1.5 | 33M | 2GB+ | Good |
-| Low | all-MiniLM-L6-v2 | 22M | 1GB+ | Fast |
+### Data Layout
+```
+$APP_DATA_DIR/
+├── collections.json            # Collection registry
+├── qdrant/                     # Qdrant vector storage
+├── tantivy/{collection}/       # Tantivy full-text indices
+├── .checkpoints/               # Indexing checkpoints
+├── logs/                       # Error logs
+└── settings.json               # User settings
+```
 
-### Expected Performance
+## Architecture
 
-| Operation | GPU (RTX 4060) | CPU (24 cores) |
-|-----------|----------------|----------------|
-| Model Load | 30-60s | 60-120s |
-| Per-Document | 10-50ms | 50-200ms |
-| Per-Query | <100ms | <500ms |
-| 10K Docs Index | 2-5 min | 10-20 min |
+```
+           ┌─────────────────────┐
+           │   CLI / Agent / GUI │
+           └────────┬────────────┘
+                    │
+           ┌────────▼────────────┐
+           │ UnifiedIndexService │
+           └──┬─────────────┬────┘
+              │             │
+     ┌────────▼───┐  ┌─────▼────────┐
+     │   Qdrant   │  │    Tantivy   │
+     │   (Vec)    │  │   (BM25)     │
+     └────────────┘  └──────────────┘
+```
 
 ## Testing
 
 ```bash
-# Run all tests
-python -m pytest tests/ -v
+# All tests
+pytest tests/ -v
 
-# Run with GPU
-python -m pytest tests/ -v --tb=short
-
-# Generate coverage
+# Coverage
 coverage run -m pytest
 coverage report -m
+
+# Markers
+pytest tests/ -m "not slow"           # Fast tests only
+pytest tests/ -m "integration"        # Integration tests
 ```
+
+Test files: `test_services.py`, `test_checkpoint.py`, `test_checkpoint_manager.py`, `test_error_logger.py`, `test_errors.py`, `test_gui.py`, `test_streamlit_e2e.py`, `test_incremental_indexing.py`, `test_sync_manager.py`
 
 ## Troubleshooting
 
 ### GPU Not Detected
 ```bash
-# Check CUDA installation
 nvidia-smi
-
-# Check PyTorch CUDA
 python -c "import torch; print(torch.cuda.is_available())"
 
-# If False, reinstall PyTorch with CUDA:
+# Reinstall PyTorch with CUDA:
 pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
 ```
 
-### Out of Memory (OOM)
+### Qdrant Not Connecting
 ```bash
-# Reduce batch size
-export UMBERTO_BATCH_SIZE=32
+# Verify container is running
+docker ps | findstr qdrant
 
-# Use smaller model tier
-export UMBERTO_MODEL_TIER=medium
-
-# Disable AMP
-export UMBERTO_AMP_ENABLED=0
+# Check if Qdrant is listening on port 6333
+curl http://localhost:6333/health
 ```
 
-### Slow Performance
-```bash
-# Monitor GPU usage
-nvidia-smi -l 1
-
-# Enable AMP for memory savings
-export UMBERTO_AMP_ENABLED=1
-```
+### Out of Memory
+Use a smaller embedding model or reduce batch size via `IndexConfig.embedding_batch_size`.
 
 ## Project Structure
 
 ```
 umberto/
 ├── src/
+│   ├── cli/
+│   │   ├── commands.py          # Indexing CLI commands
+│   │   └── search_commands.py   # Search/retrieval CLI commands (agent-facing)
 │   ├── core/
-│   │   ├── device_manager.py   # GPU/CPU detection
-│   │   ├── memory_monitor.py   # Memory tracking
-│   │   ├── model_loader.py     # Model loading
+│   │   ├── device_manager.py    # GPU/CPU detection
+│   │   ├── memory_monitor.py    # Memory tracking & OOM handling
+│   │   ├── model_loader.py      # Model loading (legacy tier system)
 │   │   ├── document_processor.py
-│   │   ├── search_service.py
-│   │   └── gui_status.py       # GUI integration
+│   │   ├── search_service.py    # Legacy in-memory search
+│   │   ├── gui_status.py        # GPU status for UI
+│   │   └── __init__.py          # Module exports
 │   ├── services/
-│   │   ├── qdrant_manager.py   # Vector database
-│   │   ├── keyword_search.py   # Tantivy-based disk keyword search (disk-backed, persistent, local fallback)
-│   │   ├── document_extractor.py
-│   │   └── index_service.py    # Unified indexing
-│   └── gui/
-│       └── ...
-├── tests/
-│   ├── test_core.py
-│   └── test_services.py
+│   │   ├── index_service.py     # Unified indexing + search orchestrator
+│   │   ├── qdrant_manager.py    # Qdrant vector DB
+│   │   ├── keyword_search.py    # Tantivy BM25 full-text search
+│   │   ├── document_extractor.py# PDF/DOCX/EPUB text extraction
+│   │   ├── collection_manager.py# Collection CRUD
+│   │   ├── checkpoint_manager.py# Durable indexing checkpoints
+│   │   ├── sync_manager.py      # Qdrant ↔ Tantivy sync
+│   │   └── error_logger.py      # Structured error logging
+│   ├── models/                  # Data models (dataclasses)
+│   ├── worker/                  # Background indexing worker
+│   ├── utils/                   # Utilities (file locking)
+│   ├── config.py                # Central configuration
+│   └── gui/                     # Streamlit + PyQt UIs
+├── tests/                       # 9 test files
 ├── configs/
-│   └── default_config.json
+│   └── default_config.json      # Legacy config (not used by main code)
+├── start_qdrant_docker.bat      # Docker launcher
+├── umberto                      # WSL2 CLI wrapper
 ├── requirements.txt
 └── README.md
 ```
@@ -380,11 +375,11 @@ MIT License - see LICENSE file.
 
 ## Acknowledgments
 
-- [BAAI](https://www.baai.ac.cn/) for BGE embedding models
-- [HuggingFace](https://huggingface.co/) for transformers library
-- [PyTorch](https://pytorch.org/) for GPU acceleration
-- [NVIDIA](https://nvidia.com/) for CUDA
+- [Qdrant](https://qdrant.tech/) for vector database
+- [Tantivy](https://github.com/quickwit-oss/tantivy) for Rust-based BM25 search
+- [Sentence-Transformers](https://sbert.net/) for cross-lingual embeddings
+- [pdf_oxide](https://github.com/quickwit-oss/pdf_oxide) for fast PDF extraction
 
 ---
 
-**Umberto** - Local GPU-accelerated semantic search.
+**Umberto** - Local GPU-accelerated semantic document search.

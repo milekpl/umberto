@@ -250,15 +250,15 @@ def cmd_health(args) -> int:
         print("  Unique Docs:   {:,}".format(stats.unique_documents))
 
         # Sync status
-        qdrant_count = health.get("qdrant", {}).get("points_count", 0)
-        whoosh_count = health.get("whoosh", {}).get("document_count", 0)
+        qdrant_count = health.get("qdrant_points", 0)
+        tantivy_count = health.get("tantivy_documents", 0)
 
         print("\nSync Status:")
         print("-" * 40)
         print("  Qdrant:  {:,}".format(qdrant_count))
-        print("  Tantivy:  {:,}".format(whoosh_count))
+        print("  Tantivy:  {:,}".format(tantivy_count))
 
-        if qdrant_count == whoosh_count:
+        if qdrant_count == tantivy_count:
             print("  Status:  IN SYNC")
         else:
             diff = abs(qdrant_count - whoosh_count)
@@ -362,7 +362,7 @@ def cmd_rebuild_keyword(args) -> int:
     from datetime import datetime
 
     collection_name = getattr(args, 'collection', 'umberto')
-    use_docker = getattr(args, 'docker', False)
+    use_docker = getattr(args, 'docker', True)
 
     print("Umberto - Rebuild Keyword Index")
     print("=" * 40)
@@ -409,6 +409,7 @@ def cmd_rebuild_keyword(args) -> int:
 def cmd_deduplicate(args) -> int:
     """Remove duplicate chunks by file_path."""
     import logging
+    setup_logging(getattr(args, 'verbose', False))
     logger = logging.getLogger(__name__)
 
     from src.services.index_service import UnifiedIndexService, IndexConfig
@@ -607,6 +608,11 @@ def create_parser() -> argparse.ArgumentParser:
         action='store_false',
         dest='docker',
         help='Use local file storage instead of Docker'
+    )
+    dedup_parser.add_argument(
+        '--verbose',
+        action='store_true',
+        help='Enable verbose logging'
     )
 
     # Search & retrieval commands (agent-facing)
