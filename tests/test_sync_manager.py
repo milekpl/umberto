@@ -92,7 +92,7 @@ class TestSyncManager:
         nested_path = os.path.join(temp_registry_dir, "nested", "deep", "registry.json")
         manager = SyncManager(
             qdrant_manager=sync_manager.qdrant,
-            tantivy_search=sync_manager.whoosh,
+            tantivy_search=sync_manager.tantivy,
             registry_path=nested_path,
         )
 

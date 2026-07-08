@@ -36,9 +36,6 @@ class CheckpointConfig:
     @classmethod
     def from_dict(cls, data: dict) -> 'CheckpointConfig':
         """Create CheckpointConfig from dictionary."""
-        data = data.copy()
-        if 'sync_whoosh' in data:
-            data['sync_tantivy'] = data.pop('sync_whoosh')
         return cls(**data)
 
 

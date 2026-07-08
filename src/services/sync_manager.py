@@ -40,7 +40,6 @@ class SyncManager:
         """
         self.qdrant = qdrant_manager
         self.tantivy = tantivy_search
-        self.whoosh = tantivy_search  # Backward compatibility
         self.registry_path = Path(registry_path)
         self._batch_size = 100  # Batch size for indexing to Tantivy
 
@@ -191,10 +190,6 @@ class SyncManager:
             logger.error(f"Failed to get Tantivy count: {e}")
             return 0
 
-    def get_whoosh_count(self) -> int:
-        """Backward compatibility method for Getting Whoosh docs count."""
-        return self.get_tantivy_count()
-
     def sync_tantivy(self) -> dict:
         """
         Main sync method - compare Qdrant with registry and index missing documents.
@@ -321,10 +316,6 @@ class SyncManager:
                 "tantivy_count": 0,
                 "status": f"error: {str(e)}"
             }
-
-    def sync_whoosh(self) -> dict:
-        """Backward compatibility method for sync_whoosh."""
-        return self.sync_tantivy()
 
     def update_registry(self, documents: List[dict]) -> None:
         """

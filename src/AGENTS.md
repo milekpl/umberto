@@ -16,10 +16,11 @@ Application source code containing core business logic, GUI, CLI, services, and 
 | Directory | Purpose |
 |---------|---------|
 | `cli/` | Command-line interface (see `cli/AGENTS.md`) |
-| `core/` | Core business logic - GPU management, search, document processing (see `core/AGENTS.md`) |
 | `gui/` | Streamlit web GUI application (see `gui/AGENTS.md`) |
 | `models/` | Data models and dataclasses (see `models/AGENTS.md`) |
 | `services/` | Business services - indexing, extraction, database (see `services/AGENTS.md`) |
+| `worker/` | Background indexing worker |
+| `utils/` | Utility modules |
 
 ## For AI Agents
 

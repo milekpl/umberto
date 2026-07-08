@@ -9,19 +9,16 @@ GPU-accelerated semantic document search application with keyword search fallbac
 | File | Description |
 |------|-------------|
 | `requirements.txt` | Python dependencies |
-| `docker-compose.yml` | Docker configuration for Qdrant |
-| `run_gui.bat` | GUI launcher script |
-| `start_qdrant_docker.bat` | Qdrant database startup |
-| `umberto_settings.ini` | Application settings |
+| `docker-compose.yml` | Docker Compose for Qdrant + worker + Streamlit |
+| `start_qdrant_docker.bat` | Docker Compose launcher |
+| `umberto` | WSL2 CLI wrapper script |
 
 ## Subdirectories
 | Directory | Purpose |
 |---------|---------|
 | `src/` | Application source code (see `src/AGENTS.md`) |
-| `docs/` | Documentation (see `docs/AGENTS.md`) |
 | `tests/` | Test suites (see `tests/AGENTS.md`) |
-| `configs/` | Configuration files |
-| `scripts/` | Utility scripts |
+| `scripts/` | Service install scripts |
 
 ## For AI Agents
 
