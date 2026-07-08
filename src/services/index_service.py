@@ -320,6 +320,9 @@ class UnifiedIndexService:
         except ImportError as e:
             logger.error(f"Qdrant not available: {e}")
             self.qdrant = None
+        except Exception as e:
+            logger.error(f"Qdrant init failed (non-fatal): {e}")
+            self.qdrant = None
 
     def _init_tantivy(self) -> None:
         """Initialize Tantivy keyword search."""
@@ -373,6 +376,11 @@ class UnifiedIndexService:
             model_name = self.config.embedding_model
             logger.info(f"Loading embedding model: {model_name}")
 
+            # Set a download timeout so the process does not hang silently
+            # when HuggingFace Hub is unreachable.
+            _old = os.environ.pop("HF_HUB_DOWNLOAD_TIMEOUT", None)
+            os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
+
             # Use sentence-transformers for all models including Jina v3
             from sentence_transformers import SentenceTransformer
 
@@ -381,6 +389,11 @@ class UnifiedIndexService:
                 model_name_or_path=model_name,
                 device=self.embedding_device,
             )
+
+            if _old is not None:
+                os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = _old
+            else:
+                os.environ.pop("HF_HUB_DOWNLOAD_TIMEOUT", None)
 
             # Get embedding dimension from model
             self.embedding_dim = self.embedding_model.get_sentence_embedding_dimension()
@@ -1003,14 +1016,13 @@ class UnifiedIndexService:
         """
         Search across indexed documents.
 
-        Flow:
-        1. Generate query embedding
-        2. Search Qdrant (semantic)
-        3. Search Tantivy (keyword) - supports phrase search with "quotes"
-        4. Fuse results with weighted scoring
+        Strategy: fetch a wide window from each backend, fuse everything,
+        then slice for pagination.  This ensures hybrid mode returns a true
+        superset — documents that rank high in one backend but not the other
+        still appear at the correct position.
 
         Args:
-            query: Search query (use "quoted phrases" for exact phrase matching)
+            query: Search query
             top_k: Maximum results (default from config)
             offset: Number of results to skip (for pagination)
 
@@ -1025,28 +1037,33 @@ class UnifiedIndexService:
         # 1. Generate query embedding
         query_embedding = self._generate_embedding([query])[0].tolist()
 
-        # 2. Semantic search (Qdrant)
+        # 2. Semantic search (Qdrant) — wide window
         semantic_results = []
         if self.qdrant:
             try:
                 semantic_results = self.qdrant.search(
-                    query_vector=query_embedding, limit=top_k * 2, offset=offset
+                    query_vector=query_embedding,
+                    limit=(offset + top_k) * 4,
+                    offset=0,
                 )
             except Exception as e:
                 logger.error(f"Semantic search failed: {e}")
 
-        # 3. Keyword search (Tantivy)
+        # 3. Keyword search (Tantivy) — wide window
         keyword_results = []
         if self.tantivy:
             try:
-                # Extract phrases for boosting (quoted strings)
-                phrases = self._extract_phrases(query)
-                keyword_results = self.tantivy.search(query_str=query, limit=top_k * 2, offset=offset)
+                keyword_results = self.tantivy.search(
+                    query_str=query,
+                    limit=(offset + top_k) * 4,
+                    offset=0,
+                )
             except Exception as e:
                 logger.error(f"Keyword search failed: {e}")
 
-        # 4. Fuse results
-        results = self._fuse_results(semantic_results, keyword_results, top_k)
+        # 4. Fuse the full window, then slice for pagination
+        fused = self._fuse_results(semantic_results, keyword_results, (offset + top_k) * 4)
+        results = fused[offset:offset + top_k]
 
         # 5. Fill missing text snippets for semantic-only results (Qdrant payloads omit text)
         if self.tantivy:
@@ -1830,82 +1847,4 @@ class UnifiedIndexService:
         )
 
 
-# Global instance
-_index_service: Optional[UnifiedIndexService] = None
 
-
-def _load_config_from_settings() -> Optional[IndexConfig]:
-    """Load config from settings is not available in Streamlit mode (Qt removed)."""
-    return None
-
-
-def _derive_collection_paths(base_qdrant_path: str, base_tantivy_path: str, collection_name: str) -> tuple:
-    """Derive collection-specific storage paths.
-
-    Args:
-        base_qdrant_path: Base Qdrant path (e.g., "./data/qdrant")
-        base_tantivy_path: Base Tantivy path (e.g., "./data/tantivy")
-        collection_name: Collection name (e.g., "zotero")
-
-    Returns:
-        Tuple of (qdrant_path, tantivy_path) for the collection
-    """
-    from pathlib import Path
-    import re
-
-    # Sanitize collection name for use in paths
-    sanitized = re.sub(r'[^a-zA-Z0-9_]', '_', collection_name)
-    sanitized = re.sub(r'_+', '_', sanitized).strip('_').lower()
-    if not sanitized or sanitized == 'default':
-        # Default collection uses base paths
-        return base_qdrant_path, base_tantivy_path
-
-    # Derive collection-specific subdirectories
-    qdrant_path = str(Path(base_qdrant_path) / sanitized)
-    tantivy_path = str(Path(base_tantivy_path) / sanitized)
-
-    return qdrant_path, tantivy_path
-
-
-def get_index_service(config: Optional[IndexConfig] = None, collection_name: Optional[str] = None) -> UnifiedIndexService:
-    """Get global index service instance.
-
-    Args:
-        config: Optional IndexConfig. If not provided, loads from settings.
-        collection_name: Optional collection name. If provided, updates config to use this collection
-                         and derives collection-specific storage paths.
-    """
-    global _index_service
-
-    # If collection_name is provided, update config with collection-specific paths
-    if collection_name is not None:
-        if config is None:
-            config = _load_config_from_settings()
-
-        # Derive collection-specific paths
-        qdrant_path, tantivy_path = _derive_collection_paths(
-            config.qdrant_path,
-            config.tantivy_path,
-            collection_name
-        )
-        config.qdrant_path = qdrant_path
-        config.tantivy_path = tantivy_path
-        config.collection_name = collection_name
-
-        # Force reset to create new service with new collection paths
-        reset_index_service()
-
-    if _index_service is None:
-        # Load config from settings if not provided
-        if config is None:
-            config = _load_config_from_settings()
-        _index_service = UnifiedIndexService(config)
-    return _index_service
-
-
-def reset_index_service() -> None:
-    """Reset global index service (for testing or restart)."""
-    global _index_service
-    if _index_service is not None:
-        _index_service.close()
-    _index_service = None

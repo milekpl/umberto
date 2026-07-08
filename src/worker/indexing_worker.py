@@ -40,6 +40,7 @@ from src.services.checkpoint_manager import CheckpointManager
 from src.services.collection_manager import CollectionManager
 from src.models.checkpoint import CheckpointConfig
 from src.config import JOBS_FILE as _JOBS_FILE, STATUS_FILE as _STATUS_FILE, LOCK_FILE as _LOCK_FILE
+from src.utils.file_lock import file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -122,19 +123,22 @@ class JobQueue:
             self._atomic_write({"version": 1, "jobs": []})
 
     def _read(self) -> dict:
+        lock_path = str(self._path.with_suffix(".lock"))
         try:
-            with open(self._path, "r", encoding="utf-8") as f:
+            with file_lock(lock_path), open(self._path, "r", encoding="utf-8") as f:
                 return json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
             return {"version": 1, "jobs": []}
 
     def _atomic_write(self, data: dict) -> None:
         """Write to a temp file then rename — atomic on all platforms."""
+        lock_path = str(self._path.with_suffix(".lock"))
         tmp = self._path.with_suffix(".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        # os.replace is atomic on POSIX; on Windows it replaces atomically since Python 3.3+
-        os.replace(tmp, self._path)
+        with file_lock(lock_path):
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            # os.replace is atomic on POSIX; on Windows it replaces atomically since Python 3.3+
+            os.replace(tmp, self._path)
 
     def enqueue(self, job: IndexingJob) -> None:
         with self._lock:
@@ -238,16 +242,18 @@ class StatusWriter:
         self._last_write_mono = 0.0
 
     def write(self, status: WorkerStatusData, force: bool = False) -> None:
-        now = time.monotonic()
-        if not force and (now - self._last_write_mono) < _STATUS_WRITE_INTERVAL:
-            return
         with self._lock:
+            now = time.monotonic()
+            if not force and (now - self._last_write_mono) < _STATUS_WRITE_INTERVAL:
+                return
             self._last_write_mono = time.monotonic()
             tmp = self._path.with_suffix(".tmp")
+            lock_path = str(self._path.with_suffix(".lock"))
             try:
-                with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(status.to_dict(), f, indent=2, ensure_ascii=False)
-                os.replace(tmp, self._path)
+                with file_lock(lock_path):
+                    with open(tmp, "w", encoding="utf-8") as f:
+                        json.dump(status.to_dict(), f, indent=2, ensure_ascii=False)
+                    os.replace(tmp, self._path)
             except OSError as exc:
                 logger.warning("Could not write status file: %s", exc)
 

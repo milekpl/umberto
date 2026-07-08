@@ -139,6 +139,7 @@ _I18N_PL: dict[str, str] = {
     "Indexing started! You can monitor progress in the sidebar.": "Indeksowanie rozpoczęte! Postęp możesz śledzić w panelu bocznym.",
     "No collection was created. You can create one in the Collections tab.": "Nie utworzono kolekcji. Możesz ją utworzyć w zakładce Kolekcje.",
     "Finish setup": "Zakończ konfigurację",
+    "Loading embedding model\u2026": "Ładowanie modelu osadzania\u2026",
 }
 
 
@@ -498,17 +499,15 @@ if not _CONFIGURED_SENTINEL.exists():
 
 
 # ---------------------------------------------------------------------------
-# Worker status panel — isolated fragment so it auto-refreshes without
-# blocking the UI thread or triggering a costly full-page rerun.
+# Worker status panel — isolated fragment that auto-refreshes. When the
+# worker is idle the render is a single static line (cheap).  When the
+# worker is active it shows the full progress + cancel button.
 # ---------------------------------------------------------------------------
 
 @st.fragment(run_every=5)
 def _worker_status_panel(collection: str) -> None:
-    """Renders status badge, Start Indexing, and Cancel. Reruns every 5 s.
-
-    Must be called inside a ``with st.sidebar:`` block.
-    """
-    # Read widget values from session_state (set by widgets rendered outside)
+    """Renders status badge, Start Indexing, and Cancel.
+    Must be called inside ``with st.sidebar:``."""
     in_dir: str = st.session_state.get("input_dir", "")
     n_only: bool = st.session_state.get("_new_only", True)
     rsm: bool = st.session_state.get("_resume", True)
@@ -634,6 +633,19 @@ if st.sidebar.button("↺ Reload Search Engine"):
 # ---------------------------------------------------------------------------
 
 st.title(f" {selected_collection}")
+
+# ---------------------------------------------------------------------------
+# Pre-warm the embedding model eagerly so the FIRST search does not silently
+# freeze for 10–60 seconds.  The spinner gives the user feedback.
+# ---------------------------------------------------------------------------
+if not st.session_state.get("_embedding_warmed"):
+    try:
+        _svc = _collection_index_service(selected_collection)
+        with st.spinner("Loading embedding model…"):
+            _svc._ensure_embedding_loaded()
+    except Exception as _e:
+        st.warning(f"Embedding model could not be loaded ({_e}). Semantic search will be unavailable.")
+    st.session_state["_embedding_warmed"] = True
 
 tab_search, tab_documents, tab_collections, tab_settings = st.tabs(
     [_t("Search"), _t("Documents"), _t("Collections"), _t("Settings")]

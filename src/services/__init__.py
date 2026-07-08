@@ -11,20 +11,12 @@ from .qdrant_manager import (
     LocalQdrantManager,
     EmbeddingPoint,
     SearchResult,
-    get_qdrant_manager,
 )
 
 # Full-text Search (Tantivy)
 from .keyword_search import (
     TantivySearch,
     TantivyResult,
-    WhooshSearch,
-    WhooshResult,
-    HybridLuceneWhoosh,
-    LuceneSearch,  # Backward compatibility alias
-    LuceneResult,  # Backward compatibility alias
-    get_keyword_search,
-    reset_keyword_search,
 )
 
 # Document Extraction
@@ -38,7 +30,6 @@ from .document_extractor import (
     ODTExtractor,
     DjvuExtractor,
     HTMLExtractor,
-    get_document_extractor,
 )
 
 # Unified Index Service
@@ -49,13 +40,11 @@ from .index_service import (
     SearchResult as UnifiedSearchResult,
     TextChunker,
     UnifiedIndexService,
-    get_index_service,
 )
 
 # Sync Manager
 from .sync_manager import (
     SyncManager,
-    get_sync_manager,
 )
 
 __all__ = [
@@ -65,17 +54,9 @@ __all__ = [
     "LocalQdrantManager",
     "EmbeddingPoint",
     "SearchResult",
-    "get_qdrant_manager",
     # Full-text Search (Tantivy)
     "TantivySearch",
     "TantivyResult",
-    "WhooshSearch",
-    "WhooshResult",
-    "HybridLuceneWhoosh",
-    "LuceneSearch",  # Backward compatibility
-    "LuceneResult",  # Backward compatibility
-    "get_keyword_search",
-    "reset_keyword_search",
     # Document Extraction
     "DocumentExtractor",
     "ExtractedDocument",
@@ -86,7 +67,6 @@ __all__ = [
     "ODTExtractor",
     "DjvuExtractor",
     "HTMLExtractor",
-    "get_document_extractor",
     # Unified Service
     "IndexConfig",
     "IndexStats",
@@ -94,8 +74,7 @@ __all__ = [
     "SearchResult",
     "TextChunker",
     "UnifiedIndexService",
-    "get_index_service",
     # Sync Manager
     "SyncManager",
-    "get_sync_manager",
 ]
+

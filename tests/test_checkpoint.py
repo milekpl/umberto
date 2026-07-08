@@ -388,7 +388,7 @@ class TestIndexingCheckpoint:
                 "checkpoint_dir": "./data/.checkpoints",
                 "skip_errors": True,
                 "max_retries": 1,
-                "sync_whoosh": True,
+                "sync_tantivy": True,
                 "error_log_path": "./data/.logs",
                 "verbose": False,
             },

@@ -28,6 +28,7 @@ _PROJECT_ROOT = _HERE.parents[2]  # src/worker -> src -> project_root
 _WORKER_SCRIPT = _HERE.parent / "indexing_worker.py"
 
 from src.config import JOBS_FILE as _JOBS_FILE, STATUS_FILE as _STATUS_FILE, LOCK_FILE as _LOCK_FILE
+from src.utils.file_lock import file_lock
 
 
 # ---------------------------------------------------------------------------
@@ -76,10 +77,12 @@ def get_status() -> dict:
         worker_pid, state, current_job_id, progress, last_updated, last_error, cancel_requested
     Returns a default "not running" dict if the status file does not exist.
     """
+    lock_path = str(_STATUS_FILE.with_suffix(".lock"))
     try:
-        with open(_STATUS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
+        with file_lock(lock_path):
+            with open(_STATUS_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
         return {
             "worker_pid": None,
             "state": "not_running",
@@ -183,19 +186,22 @@ def _ensure_jobs_file() -> None:
 
 
 def _read_jobs() -> dict:
+    lock_path = str(_JOBS_FILE.with_suffix(".lock"))
     try:
-        with open(_JOBS_FILE, "r", encoding="utf-8") as f:
+        with file_lock(lock_path), open(_JOBS_FILE, "r", encoding="utf-8") as f:
             return json.load(f)
-    except (OSError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError, OSError):
         return {"version": 1, "jobs": []}
 
 
 def _write_jobs(data: dict) -> None:
     """Atomic write of jobs file."""
+    lock_path = str(_JOBS_FILE.with_suffix(".lock"))
     tmp = _JOBS_FILE.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2, ensure_ascii=False)
-    os.replace(tmp, _JOBS_FILE)
+    with file_lock(lock_path):
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, _JOBS_FILE)
 
 
 def _pid_is_alive(pid: int) -> bool:

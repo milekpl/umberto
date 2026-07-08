@@ -110,6 +110,8 @@ class QdrantManager:
             from qdrant_client import QdrantClient
             from qdrant_client.models import VectorParams, Distance, HnswConfigDiff
 
+            _CONNECT_TIMEOUT = 10  # seconds
+
             if self.config.connection_mode == "local" and self.config.path:
                 # Local persistent storage
                 self._client = QdrantClient(path=self.config.path)
@@ -123,6 +125,7 @@ class QdrantManager:
                     "url": self.config.url,
                     "port": self.config.port,
                     "prefer_grpc": False,  # Force REST API
+                    "timeout": _CONNECT_TIMEOUT,
                 }
                 # Add API key for cloud mode
                 if self.config.connection_mode == "cloud" and self.config.api_key:
@@ -138,7 +141,7 @@ class QdrantManager:
                 logger.info(f"Qdrant initialized with local storage: {self.config.path}")
             elif self.config.url:
                 # Fallback: remote URL without explicit mode
-                kwargs = {"url": self.config.url}
+                kwargs = {"url": self.config.url, "timeout": _CONNECT_TIMEOUT}
                 if self.config.api_key:
                     kwargs["api_key"] = self.config.api_key
                 self._client = QdrantClient(**kwargs)
@@ -167,8 +170,8 @@ class QdrantManager:
         try:
             collection_name = self.config.collection_name
 
-            # Check if collection exists - use get_collection instead of collection_exists
-            # (older Qdrant versions don't have collection_exists)
+            # Check if collection exists
+            import traceback
             try:
                 info = self.client.get_collection(collection_name)
                 # Collection exists
@@ -183,7 +186,7 @@ class QdrantManager:
             except Exception as e:
                 # Collection doesn't exist, will create it
                 if "not found" not in str(e).lower():
-                    logger.warning(f"Error checking collection: {e}")
+                    logger.warning(f"Error checking collection (may not exist): {e}")
 
             # Create collection with optimized HNSW config
             self.client.create_collection(
