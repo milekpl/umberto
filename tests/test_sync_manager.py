@@ -49,7 +49,7 @@ class TestSyncManager:
     def test_initialization(self, sync_manager, temp_registry_dir):
         """Test SyncManager initialization."""
         assert sync_manager.qdrant is not None
-        assert sync_manager.whoosh is not None
+        assert sync_manager.tantivy is not None
         assert sync_manager.registry_path.name == "indexed_documents.json"
 
     def test_load_registry_empty(self, sync_manager, temp_registry_dir):

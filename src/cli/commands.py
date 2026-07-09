@@ -13,15 +13,14 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-# Ensure src is in path for imports
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+# Ensure src is importable when run directly (python commands.py)
+_src_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _src_path not in sys.path:
+    sys.path.insert(0, _src_path)
 
 from src.services.index_service import UnifiedIndexService, IndexConfig
 from src.models.checkpoint import CheckpointConfig
 from src.config import LOGS_DIR as _LOGS_DIR
-
-# Search & retrieval commands (agent-facing subcommands)
-from src.cli.search_commands import create_search_parsers
 
 
 def setup_logging(verbose: bool = False) -> None:
@@ -230,7 +229,10 @@ def cmd_health(args) -> int:
 
     try:
         # Create index service
-        index_service = UnifiedIndexService()
+        collection_name = getattr(args, 'collection', 'umberto')
+        config = IndexConfig()
+        config.collection_name = collection_name
+        index_service = UnifiedIndexService(config)
 
         # Get health status
         health = index_service.get_index_health()
@@ -255,7 +257,7 @@ def cmd_health(args) -> int:
         if qdrant_count == tantivy_count:
             print("  Status:  IN SYNC")
         else:
-            diff = abs(qdrant_count - whoosh_count)
+            diff = abs(qdrant_count - tantivy_count)
             print("  Status:  OUT OF SYNC (diff: {:,})".format(diff))
 
         # Checkpoint info
@@ -610,6 +612,12 @@ def create_parser() -> argparse.ArgumentParser:
     # Health command
     health_parser = subparsers.add_parser('health', help='Show index health status')
     health_parser.add_argument(
+        '--collection',
+        type=str,
+        default='umberto',
+        help='Collection name (default: umberto)'
+    )
+    health_parser.add_argument(
         '--verbose',
         action='store_true',
         help='Enable verbose logging'
@@ -657,6 +665,7 @@ def create_parser() -> argparse.ArgumentParser:
     )
 
     # Search & retrieval commands (agent-facing)
+    from src.cli.search_commands import create_search_parsers
     create_search_parsers(subparsers)
 
     # Corpus indexing command

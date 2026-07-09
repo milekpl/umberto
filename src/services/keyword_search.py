@@ -226,7 +226,7 @@ class TantivySearch:
                 for chunk_id in chunk_ids:
                     deleted += writer.delete_documents_by_term("chunk_id", chunk_id)
                 if deleted > 0:
-                    logger.info(f"Deleted {deleted} duplicate docs from Tantivy before re-indexing")
+                    logger.info(f"Removed {deleted} stale docs for {len(chunk_ids)} chunk_ids before re-indexing")
 
                 added = 0
                 for doc in docs:

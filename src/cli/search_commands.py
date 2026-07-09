@@ -42,11 +42,23 @@ def _create_service(collection: str, keyword_only: bool = False) -> UnifiedIndex
 
 
 def _output_json(data: Any) -> None:
-    """Write JSON-serializable data to stdout."""
+    """Write JSON-serializable data to stdout.
+
+    Uses UTF-8 encoding to avoid cp1250 charmap errors on Windows.
+    """
     import io
-    # Ensure UTF-8 encoding regardless of system locale (fixes charmap errors
-    # with Unicode characters in document text on Windows cp1250 consoles).
-    stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+
+    try:
+        # If stdout is a real file (terminal), wrap buffer in UTF-8 writer
+        if hasattr(sys.stdout, "buffer") and not isinstance(sys.stdout, io.StringIO):
+            stdout = io.TextIOWrapper(
+                sys.stdout.buffer, encoding="utf-8", errors="replace"
+            )
+        else:
+            stdout = sys.stdout  # pytest capture / StringIO
+    except Exception:
+        stdout = sys.stdout
+
     json.dump(data, stdout, indent=2, ensure_ascii=False, default=str)
     stdout.write("\n")
     stdout.flush()
@@ -92,6 +104,7 @@ def _search_result_to_dict(r: SearchResult) -> Dict[str, Any]:
 
 def cmd_search(args: argparse.Namespace) -> int:
     """Hybrid or keyword-only search."""
+    service = None
     try:
         # Parse --filter JSON string
         query_filter = None
@@ -146,7 +159,7 @@ def cmd_search(args: argparse.Namespace) -> int:
         else:
             results = service.search(
                 query=args.query, top_k=args.top_k, offset=args.offset,
-                query_filter=args.filter,
+                query_filter=query_filter,
             )
 
         if args.json:
@@ -162,17 +175,20 @@ def cmd_search(args: argparse.Namespace) -> int:
                 print(f"       Text:  {snippet}")
                 print()
 
-        service.close()
         return 0
 
     except Exception as e:
         logger.exception("Search failed")
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+    finally:
+        if service:
+            service.close()
 
 
 def cmd_list(args: argparse.Namespace) -> int:
     """List all indexed documents."""
+    service = None
     try:
         service = _create_service(args.collection, keyword_only=True)
 
@@ -195,17 +211,20 @@ def cmd_list(args: argparse.Namespace) -> int:
                     print(f"       Modified: {datetime.fromtimestamp(mtime).isoformat()}")
                 print()
 
-        service.close()
         return 0
 
     except Exception as e:
         logger.exception("List failed")
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+    finally:
+        if service:
+            service.close()
 
 
 def cmd_doc_get(args: argparse.Namespace) -> int:
     """Get full text of a document by doc_id."""
+    service = None
     try:
         service = _create_service(args.collection, keyword_only=True)
 
@@ -248,17 +267,20 @@ def cmd_doc_get(args: argparse.Namespace) -> int:
             print("=" * 60)
             print(full_text)
 
-        service.close()
         return 0
 
     except Exception as e:
         logger.exception("Document get failed")
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+    finally:
+        if service:
+            service.close()
 
 
 def cmd_doc_pull(args: argparse.Namespace) -> int:
     """Get original file path of a document by doc_id."""
+    service = None
     try:
         service = _create_service(args.collection, keyword_only=True)
 
@@ -285,7 +307,6 @@ def cmd_doc_pull(args: argparse.Namespace) -> int:
             print(f"Document: {title}")
             print(f"  Path: {file_path}")
 
-        service.close()
         return 0
 
     except Exception as e:

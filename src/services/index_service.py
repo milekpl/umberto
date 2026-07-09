@@ -192,7 +192,6 @@ class IndexStats:
     total_chunks: int = 0
     qdrant_points: int = 0
     tantivy_docs: int = 0
-    whoosh_docs: int = 0
     unique_documents: int = 0  # Unique file count (not chunks)
     embedding_model: str = ""
     storage_bytes: int = 0
@@ -966,8 +965,12 @@ class UnifiedIndexService:
                 # Qdrant only stores: uuid + metadata (no text - Tantivy handles full-text)
                 embeddings = [embeddings_matrix[idx].tolist() for idx in range(len(valid_chunks))]
                 payloads = []
-                extracted_metadata = all_extracted[0][1].metadata if all_extracted else {}
+                # Build per-doc metadata lookup (instead of using first doc for all)
+                doc_meta: Dict[str, dict] = {}
+                for _, extracted, doc_id in all_extracted:
+                    doc_meta[doc_id] = extracted.metadata
                 for idx, chunk in enumerate(valid_chunks):
+                    extracted_meta = doc_meta.get(chunk["doc_id"], {})
                     payloads.append({
                         "uuid": chunk["uuid"],
                         "doc_id": chunk["doc_id"],
@@ -975,8 +978,7 @@ class UnifiedIndexService:
                         "file_path": chunk["file_path"],
                         "title": chunk["title"],
                         "text": chunk["text"],
-                        "metadata": {**chunk.get("metadata", {}), **extracted_metadata},
-                        # Article-level metadata carried through chunk dicts
+                        "metadata": {**chunk.get("metadata", {}), **extracted_meta},
                     })
 
                 # Merge article_metadata from chunk dicts into payloads
@@ -1140,13 +1142,6 @@ class UnifiedIndexService:
                     logger.warning(f"Snippet enrichment failed: {e}")
 
         return results
-
-    def _extract_phrases(self, query: str) -> List[str]:
-        """Extract quoted phrases from query for phrase boosting."""
-        import re
-        # Match quoted strings
-        quotes = re.findall(r'"([^"]+)"', query)
-        return quotes
 
     def close(self) -> None:
         """Close all services properly to ensure data persistence and release lock."""
@@ -1437,11 +1432,8 @@ class UnifiedIndexService:
         try:
             logger.info("Starting keyword index rebuild from Qdrant data...")
 
-            # Clear existing Tantivy index first
-            self.tantivy.clear()
-            logger.info("Cleared existing Tantivy index")
-
-            # Query all points from Qdrant with payloads
+            # Query all points from Qdrant with payloads FIRST,
+            # then clear Tantivy only after scroll succeeds (avoid data loss on scroll failure)
             logger.info(f"Querying Qdrant collection: {self.config.collection_name}")
             all_chunks = []
             offset = None
@@ -1496,9 +1488,17 @@ class UnifiedIndexService:
 
             if not all_chunks:
                 logger.warning("No chunks found in Qdrant to index")
+                # Scroll succeeded — clear the empty/rebuilt Tantivy index
+                if self.tantivy:
+                    self.tantivy.clear()
+                    logger.info("Cleared existing Tantivy index (scroll empty)")
                 return 0
 
             logger.info(f"Retrieved {len(all_chunks)} chunks from Qdrant")
+
+            # Clear existing Tantivy index now that scroll succeeded
+            self.tantivy.clear()
+            logger.info("Cleared existing Tantivy index")
 
             # Add chunks to Tantivy in batches
             batch_size = 10000

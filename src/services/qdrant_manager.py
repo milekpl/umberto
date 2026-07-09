@@ -319,12 +319,12 @@ class QdrantManager:
                         FieldCondition(key=key, range=Range(gte=value, lte=value))
                     )
                 elif isinstance(value, list):
-                    # Match any item in the list (authors, keywords)
+                    # Match ANY item (Qdrant handles list payload fields natively
+                    # with MatchValue — match succeeds if any element matches).
                     if value:
-                        from qdrant_client.models import Filter as InnerFilter
-                        sub = [FieldCondition(key=key, match=MatchValue(v)) for v in value if v is not None]
-                        if sub:
-                            conditions.append(FieldCondition(key=key, match=MatchValue(value=value[0])))
+                        conditions.append(
+                            FieldCondition(key=key, match=MatchValue(value=value[0]))
+                        )
                 elif isinstance(value, bool):
                     conditions.append(
                         FieldCondition(key=key, match=MatchValue(value=value))
