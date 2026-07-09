@@ -33,11 +33,12 @@ GPU-accelerated semantic document search application with keyword search fallbac
 - E2E tests in `tests/test_incremental_indexing.py`
 
 ### CLI Search Commands (Agent-Facing)
-- `./umberto search <query> [--keyword-only/-k] [--json]` — Hybrid or keyword-only search
-- `./umberto list [--json]` — List all indexed documents
-- `./umberto doc-get --doc-id <id> [--json]` — Get full text by doc_id
-- `./umberto doc-pull --doc-id <id> [--json]` — Get file path by doc_id
-- Always use `--json` for machine-parseable output
+- `./umberto search <query> [--keyword-only/-k] [--json] [--collection Zotero]` — Hybrid or keyword-only search
+- `./umberto list [--json] [--collection Zotero]` — List all indexed documents
+- `./umberto doc-get --doc-id <id> [--json] [--collection Zotero]` — Get full text by doc_id
+- `./umberto doc-pull --doc-id <id> [--json] [--collection Zotero]` — Get file path by doc_id
+- `./umberto search <query> --filter '{"field": "value"}'` — Filter by metadata (doi, journal, authors, year)
+- Always use `--json` and `--collection Zotero` for agent use
 - See skill `/umberto-search` for full documentation and JSON schemas
 
 ### Common Patterns

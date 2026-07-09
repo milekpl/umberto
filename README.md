@@ -110,8 +110,6 @@ python -m src.cli.commands health
 | `--new-only` | Skip already-indexed files (smart sync) |
 | `--resume` | Resume from interrupted checkpoint |
 | `--clear-checkpoints` | Clear checkpoints before starting |
-| `--docker` | Connect to Docker Qdrant (default) |
-| `--local` | Use local file storage instead of Docker |
 | `--batch-size` | Documents per batch (default: 50) |
 | `--commit-every` | Checkpoint every N docs (default: 50) |
 | `--commit-every-seconds` | Checkpoint every N secs (default: 60) |

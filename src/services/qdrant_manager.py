@@ -298,7 +298,7 @@ class QdrantManager:
         Returns:
             List of SearchResult objects sorted by score
         """
-        from qdrant_client.models import Filter, FieldCondition, MatchValue
+        from qdrant_client.models import Filter, FieldCondition, MatchValue, MatchText, Range
 
         if not self._collection_initialized:
             raise RuntimeError(
@@ -310,9 +310,28 @@ class QdrantManager:
         if query_filter:
             conditions = []
             for key, value in query_filter.items():
-                if isinstance(value, list):
+                if key == "publication_year" and value is not None:
                     conditions.append(
-                        FieldCondition(key=key, match=MatchValue(value=value[0]))
+                        FieldCondition(key=key, range=Range(gte=value, lte=value))
+                    )
+                elif key == "publication_month" and value is not None:
+                    conditions.append(
+                        FieldCondition(key=key, range=Range(gte=value, lte=value))
+                    )
+                elif isinstance(value, list):
+                    # Match any item in the list (authors, keywords)
+                    if value:
+                        from qdrant_client.models import Filter as InnerFilter
+                        sub = [FieldCondition(key=key, match=MatchValue(v)) for v in value if v is not None]
+                        if sub:
+                            conditions.append(FieldCondition(key=key, match=MatchValue(value=value[0])))
+                elif isinstance(value, bool):
+                    conditions.append(
+                        FieldCondition(key=key, match=MatchValue(value=value))
+                    )
+                elif isinstance(value, str):
+                    conditions.append(
+                        FieldCondition(key=key, match=MatchText(text=value))
                     )
                 else:
                     conditions.append(

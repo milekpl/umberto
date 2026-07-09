@@ -83,20 +83,32 @@ class TantivySearch:
             schema_builder.add_text_field("title", stored=True)
             schema_builder.add_text_field("text", stored=True)
             schema_builder.add_text_field("metadata", stored=True)
+            # Structured metadata fields for filtering
+            schema_builder.add_text_field("doi", stored=True)
+            schema_builder.add_text_field("journal", stored=True)
+            schema_builder.add_text_field("journal_abbrev", stored=True)
+            schema_builder.add_text_field("authors", stored=True)
+            schema_builder.add_text_field("keywords", stored=True)
+            schema_builder.add_text_field("publication_year", stored=True)
+            schema_builder.add_text_field("article_title", stored=True)
 
             self._schema = schema_builder.build()
 
             # Use chunk_id as unique key for upsert behavior
             self._unique_key = "chunk_id"
 
-            # Create or open index
-            try:
-                if self.index_dir.exists() and any(self.index_dir.iterdir()):
+            # Create or open index — handle schema mismatch gracefully.
+            # Tantivy schema is baked at index creation time.  If the index
+            # has an older schema (no metadata fields) it still works for
+            # text search — just without metadata filtering.  Users who want
+            # the full schema can run `rebuild-keyword`.
+            if self.index_dir.exists() and any(self.index_dir.iterdir()):
+                try:
                     self._index = tantivy.Index.open(path=str(self.index_dir))
-                else:
+                except Exception:
+                    logger.warning("Could not open existing Tantivy index; creating fresh.")
                     self._index = tantivy.Index(self._schema, path=str(self.index_dir))
-            except Exception:
-                # If opening fails, create fresh index
+            else:
                 self._index = tantivy.Index(self._schema, path=str(self.index_dir))
 
             self._tantivy = tantivy
@@ -125,6 +137,15 @@ class TantivySearch:
             logger.warning(f"Metadata JSON serialization failed: {e}, using repr")
             return repr(metadata)
 
+    @staticmethod
+    def _list_to_text(values: Any) -> str:
+        """Convert a list or other value to a comma-separated text string."""
+        if not values:
+            return ""
+        if isinstance(values, list):
+            return ", ".join(str(v) for v in values if v)
+        return str(values)
+
     def add_document(self, doc: Dict[str, Any]) -> bool:
         """
         Add single document to index.
@@ -149,7 +170,15 @@ class TantivySearch:
                     file_path=doc.get("file_path", ""),
                     title=doc.get("title", ""),
                     text=doc.get("text", ""),
-                    metadata=TantivySearch._serialize_metadata(doc.get("metadata", {}))
+                    metadata=TantivySearch._serialize_metadata(doc.get("metadata", {})),
+                    # Structured metadata (from article_metadata or top-level keys)
+                    doi=doc.get("doi", ""),
+                    journal=doc.get("journal", ""),
+                    journal_abbrev=doc.get("journal_abbrev", ""),
+                    authors=TantivySearch._list_to_text(doc.get("authors", [])),
+                    keywords=TantivySearch._list_to_text(doc.get("keywords", [])),
+                    publication_year=str(doc.get("publication_year", "")),
+                    article_title=doc.get("article_title", ""),
                 )
 
                 # Add to index
@@ -202,6 +231,25 @@ class TantivySearch:
                 added = 0
                 for doc in docs:
                     try:
+                        # Resolve metadata: prefer article_metadata if present, otherwise top-level keys
+                        am = doc.get("article_metadata", {})
+                        if isinstance(am, dict) and am:
+                            m_doi = am.get("doi", "")
+                            m_journal = am.get("journal", "")
+                            m_j_abbrev = am.get("journal_abbrev", "")
+                            m_title = am.get("title", "")
+                            m_authors = TantivySearch._list_to_text(am.get("authors", []))
+                            m_keywords = TantivySearch._list_to_text(am.get("keywords", []))
+                            m_year = str(am.get("publication_year", ""))
+                        else:
+                            m_doi = doc.get("doi", "")
+                            m_journal = doc.get("journal", "")
+                            m_j_abbrev = doc.get("journal_abbrev", "")
+                            m_title = doc.get("article_title", "")
+                            m_authors = TantivySearch._list_to_text(doc.get("authors", []))
+                            m_keywords = TantivySearch._list_to_text(doc.get("keywords", []))
+                            m_year = str(doc.get("publication_year", ""))
+
                         # Create Tantivy document using keyword arguments
                         tantivy_doc = self._tantivy.Document(
                             uuid=doc.get("uuid", ""),
@@ -210,7 +258,14 @@ class TantivySearch:
                             file_path=doc.get("file_path", ""),
                             title=doc.get("title", ""),
                             text=doc.get("text", ""),
-                            metadata=TantivySearch._serialize_metadata(doc.get("metadata", {}))
+                            metadata=TantivySearch._serialize_metadata(doc.get("metadata", {})),
+                            doi=m_doi,
+                            journal=m_journal,
+                            journal_abbrev=m_j_abbrev,
+                            authors=m_authors,
+                            keywords=m_keywords,
+                            publication_year=m_year,
+                            article_title=m_title,
                         )
 
                         writer.add_document(tantivy_doc)

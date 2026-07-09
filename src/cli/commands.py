@@ -68,17 +68,11 @@ def cmd_index(args) -> int:
         # Create index service with Docker mode if requested
         collection_name = getattr(args, 'collection', 'umberto')
         print("[{}] Using collection: {}".format(datetime.now().strftime("%H:%M:%S"), collection_name))
-        use_docker = getattr(args, 'docker', True)  # Default to Docker like rebuild-keyword
-        if use_docker:
-            config = IndexConfig()
-            config.collection_name = collection_name
-            config.qdrant_connection_mode = "docker"
-            config.skip_embedding = False  # Need embeddings for indexing
-            index_service = UnifiedIndexService(config)
-        else:
-            config = IndexConfig()
-            config.collection_name = collection_name
-            index_service = UnifiedIndexService(config)
+        config = IndexConfig()
+        config.collection_name = collection_name
+        config.qdrant_connection_mode = "docker"
+        config.skip_embedding = False  # Need embeddings for indexing
+        index_service = UnifiedIndexService(config)
 
         # Get files to index
         files = get_supported_files(args.input_dir)
@@ -362,12 +356,12 @@ def cmd_rebuild_keyword(args) -> int:
     from datetime import datetime
 
     collection_name = getattr(args, 'collection', 'umberto')
-    use_docker = getattr(args, 'docker', True)
+    collection_name = getattr(args, 'collection', 'umberto')
 
     print("Umberto - Rebuild Keyword Index")
     print("=" * 40)
     print("Collection: {}".format(collection_name))
-    print("Connection: {}".format("Docker (remote)" if use_docker else "Local"))
+    print("Connection: Docker")
     print("This will rebuild the keyword search index from existing Qdrant data.")
     print("No re-embedding will be performed.\n")
 
@@ -378,12 +372,11 @@ def cmd_rebuild_keyword(args) -> int:
         # Create default config for CLI
         config = IndexConfig()
         config.collection_name = collection_name
-        config.qdrant_connection_mode = "docker" if use_docker else "local"
+        config.qdrant_connection_mode = "docker"
         config.skip_embedding = True  # Don't load embedding model for rebuild
 
         # Create index service with specified collection
-        from src.services.index_service import get_index_service
-        index_service = get_index_service(config=config, collection_name=collection_name)
+        index_service = UnifiedIndexService(config)
 
         print("[{}] Starting keyword index rebuild...".format(
             datetime.now().strftime("%H:%M:%S")
@@ -417,11 +410,10 @@ def cmd_deduplicate(args) -> int:
 
     try:
         collection_name = getattr(args, 'collection', 'umberto')
-        use_docker = getattr(args, 'docker', True)
 
         config = IndexConfig()
         config.collection_name = collection_name
-        config.qdrant_connection_mode = "docker" if use_docker else "local"
+        config.qdrant_connection_mode = "docker"
 
         print("[{}] Connecting to collection: {}".format(
             datetime.now().strftime("%H:%M:%S"),
@@ -452,6 +444,91 @@ def cmd_deduplicate(args) -> int:
     except Exception as e:
         logger.exception("Deduplication failed")
         print("\n[ERROR] Deduplication failed: {}".format(str(e)))
+        return 1
+
+
+def cmd_index_corpus(args) -> int:
+    """Index peer-review corpus with metadata."""
+    try:
+        setup_logging(getattr(args, 'verbose', False))
+        from src.corpus.scanner import iter_article_dirs, count_articles
+        from src.services.index_service import UnifiedIndexService, IndexConfig, CheckpointConfig
+
+        corpus_dir = args.corpus_dir
+        collection = getattr(args, 'collection', 'umberto')
+
+        print(f"Umberto — Index Corpus")
+        print(f"  Corpus:     {corpus_dir}")
+        print(f"  Collection: {collection}")
+        print("=" * 40)
+
+        # Count articles
+        total = count_articles(corpus_dir)
+        print(f"  Found {total:,} article directories")
+        print()
+
+        # Build file list
+        if getattr(args, 'new_only', False):
+            config = IndexConfig()
+            config.collection_name = collection
+            config.skip_embedding = True
+            service = UnifiedIndexService(config)
+            existing = service._get_indexed_files()
+            service.close()
+            print(f"  Already indexed: {len(existing):,} article dirs")
+        else:
+            existing = set()
+
+        # Collect articles (skip already-indexed if --new-only)
+        articles = []
+        skipped = 0
+        for article in iter_article_dirs(corpus_dir):
+            if str(article.dir_path) in existing:
+                skipped += 1
+                continue
+            if not article.sub_article_paths:
+                continue
+            articles.append(article)
+        print(f"  To index: {len(articles):,} articles ({skipped:,} skipped)")
+        print()
+
+        if not articles:
+            print("No new articles to index.")
+            return 0
+
+        # Create index service
+        config = IndexConfig()
+        config.collection_name = collection
+        config.skip_embedding = False
+        service = UnifiedIndexService(config)
+
+        # Progress callback
+        batch_size = getattr(args, 'batch_size', 100)
+        checkpoint_config = CheckpointConfig(
+            commit_every_documents=batch_size,
+            commit_every_seconds=60,
+        )
+
+        def progress(processed, total, current_file=None):
+            pct = (processed / total) * 100 if total else 0
+            label = f" [{current_file}]" if current_file else ""
+            print(f"  [{processed}/{total}] {pct:.1f}%{label}", end="\r")
+
+        # Index
+        print("Indexing articles...")
+        result = service.index_corpus_articles(
+            articles, checkpoint_config=checkpoint_config, progress_callback=progress
+        )
+        print()
+
+        print(f"\nResult: {result['successful']:,} successful, {result['failed']:,} failed")
+        service.close()
+        return 0
+
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).exception("Index corpus failed")
+        print(f"\n[ERROR] Index corpus failed: {e}")
         return 1
 
 
@@ -492,18 +569,6 @@ def create_parser() -> argparse.ArgumentParser:
         '--clear-checkpoints',
         action='store_true',
         help='Clear checkpoints before starting'
-    )
-    index_parser.add_argument(
-        '--docker',
-        action='store_true',
-        default=True,
-        help='Connect to Qdrant in Docker (default: True)'
-    )
-    index_parser.add_argument(
-        '--local',
-        action='store_false',
-        dest='docker',
-        help='Use local file storage instead of Docker'
     )
     index_parser.add_argument(
         '--batch-size',
@@ -572,18 +637,6 @@ def create_parser() -> argparse.ArgumentParser:
         help='Collection name to rebuild keyword index for (default: umberto)'
     )
     rebuild_parser.add_argument(
-        '--docker',
-        action='store_true',
-        default=True,
-        help='Connect to Qdrant in Docker (default: True)'
-    )
-    rebuild_parser.add_argument(
-        '--local',
-        action='store_false',
-        dest='docker',
-        help='Use local file storage instead of Docker'
-    )
-    rebuild_parser.add_argument(
         '--verbose',
         action='store_true',
         help='Enable verbose logging'
@@ -598,18 +651,6 @@ def create_parser() -> argparse.ArgumentParser:
         help='Collection name (default: umberto)'
     )
     dedup_parser.add_argument(
-        '--docker',
-        action='store_true',
-        default=True,
-        help='Connect to Qdrant in Docker (default: True)'
-    )
-    dedup_parser.add_argument(
-        '--local',
-        action='store_false',
-        dest='docker',
-        help='Use local file storage instead of Docker'
-    )
-    dedup_parser.add_argument(
         '--verbose',
         action='store_true',
         help='Enable verbose logging'
@@ -617,6 +658,32 @@ def create_parser() -> argparse.ArgumentParser:
 
     # Search & retrieval commands (agent-facing)
     create_search_parsers(subparsers)
+
+    # Corpus indexing command
+    index_corpus_parser = subparsers.add_parser(
+        'index-corpus',
+        help='Index peer-review corpus (directory-per-article layout with metadata.json)'
+    )
+    index_corpus_parser.add_argument(
+        '--corpus-dir', type=str, required=True,
+        help='Root directory of the peer-review corpus'
+    )
+    index_corpus_parser.add_argument(
+        '--collection', type=str, default='umberto',
+        help='Collection name (default: umberto)'
+    )
+    index_corpus_parser.add_argument(
+        '--new-only', action='store_true',
+        help='Skip articles already indexed (by article directory path)'
+    )
+    index_corpus_parser.add_argument(
+        '--verbose', action='store_true',
+        help='Enable verbose logging'
+    )
+    index_corpus_parser.add_argument(
+        '--batch-size', type=int, default=100,
+        help='Articles per checkpoint batch (default: 100)'
+    )
 
     return parser
 
@@ -641,6 +708,8 @@ def cli():
         return cmd_rebuild_keyword(args)
     elif args.command == 'deduplicate':
         return cmd_deduplicate(args)
+    elif args.command == 'index-corpus':
+        return cmd_index_corpus(args)
     elif hasattr(args, 'func'):
         return args.func(args)
     else:

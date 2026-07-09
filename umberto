@@ -41,8 +41,15 @@ if [ ! -f "$SCRIPT_DIR/src/cli/commands.py" ]; then
     exit 1
 fi
 
-# Python interpreter — configurable via UMBERTO_PYTHON env var
-PYTHON="${UMBERTO_PYTHON:-python.exe}"
+# Python interpreter — resolution order:
+#   1. UMBERTO_PYTHON env var (explicit override)
+#   2. .venv/Scripts/python.exe relative to this script's directory
+#   3. python.exe (system default)
+if [ -z "${UMBERTO_PYTHON:-}" ] && [ -f "$SCRIPT_DIR/.venv/Scripts/python.exe" ]; then
+    PYTHON="$SCRIPT_DIR/.venv/Scripts/python.exe"
+else
+    PYTHON="${UMBERTO_PYTHON:-python.exe}"
+fi
 
 # Show help if no arguments
 if [ $# -eq 0 ]; then

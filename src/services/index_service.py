@@ -75,8 +75,8 @@ class IndexConfig:
     tantivy_path: str = field(default_factory=lambda: str(_TANTIVY_BASE_DIR))
     collection_name: str = "umberto_documents"
 
-    # Connection mode: "local", "docker", "cloud"
-    qdrant_connection_mode: str = "local"
+    # Connection mode: "docker", "local", "cloud"
+    qdrant_connection_mode: str = "docker"
     qdrant_url: str = field(default_factory=lambda: _QDRANT_URL)
     qdrant_api_key: str = ""
 
@@ -163,16 +163,25 @@ class IndexedDocument:
 class SearchResult:
     """Unified search result."""
 
-    doc_id: str
-    chunk_id: str
-    file_path: str
-    title: str
-    text: str
+    doc_id: str = ""
+    chunk_id: str = ""
+    file_path: str = ""
+    title: str = ""
+    text: str = ""
     semantic_score: float = 0.0
     keyword_score: float = 0.0
     final_score: float = 0.0
     rank: int = 0
     source: str = "hybrid"  # "semantic", "keyword", "hybrid"
+    # Article-level metadata (populated when available)
+    doi: str = ""
+    article_title: str = ""
+    journal: str = ""
+    journal_abbrev: str = ""
+    authors: Optional[List[str]] = None
+    keywords: Optional[List[str]] = None
+    publication_year: Optional[int] = None
+    retracted: Optional[bool] = None
 
 
 @dataclass
@@ -644,7 +653,8 @@ class UnifiedIndexService:
                     raise
 
     def index_document(
-        self, file_path: str, title: Optional[str] = None, track_metadata: bool = True
+        self, file_path: str, title: Optional[str] = None, track_metadata: bool = True,
+        article_metadata: Optional[Dict[str, Any]] = None,
     ) -> IndexedDocument:
         """
         Index a single document.
@@ -708,6 +718,12 @@ class UnifiedIndexService:
                 error="No content extracted",
             )
 
+        # Inject article-level metadata into every chunk dict so both
+        # Qdrant payloads and Tantivy documents carry it.
+        if article_metadata:
+            for c in chunks:
+                c["article_metadata"] = article_metadata
+
         try:
             # 4. Generate embeddings
             texts = [c["text"] for c in chunks]
@@ -727,6 +743,8 @@ class UnifiedIndexService:
                         "text": c["text"],
                         "mtime": file_mtime,
                         "metadata": {**c["metadata"], **extracted.metadata},
+                        # Article-level metadata (top-level for direct filtering)
+                        **(article_metadata or {}),
                     }
                     for c in chunks
                 ]
@@ -958,7 +976,14 @@ class UnifiedIndexService:
                         "title": chunk["title"],
                         "text": chunk["text"],
                         "metadata": {**chunk.get("metadata", {}), **extracted_metadata},
+                        # Article-level metadata carried through chunk dicts
                     })
+
+                # Merge article_metadata from chunk dicts into payloads
+                for idx, chunk in enumerate(valid_chunks):
+                    am = chunk.get("article_metadata")
+                    if am and idx < len(payloads):
+                        payloads[idx].update(am)
 
                 logger.info(f"Storing {len(embeddings)} embeddings to Qdrant...")
                 # Use chunk_id as point_id for deduplication (upsert updates existing points)
@@ -977,6 +1002,7 @@ class UnifiedIndexService:
                         "title": chunk["title"],
                         "text": chunk["text"],
                         "metadata": chunk.get("metadata", {}),
+                        "article_metadata": chunk.get("article_metadata", {}),
                     }
                     for chunk in valid_chunks
                 ]
@@ -1022,7 +1048,8 @@ class UnifiedIndexService:
                     logger.error(f"Error indexing {file_path}: {e2}")
             return results
 
-    def search(self, query: str, top_k: Optional[int] = None, offset: int = 0) -> List[SearchResult]:
+    def search(self, query: str, top_k: Optional[int] = None, offset: int = 0,
+               query_filter: Optional[Dict[str, Any]] = None) -> List[SearchResult]:
         """
         Search across indexed documents.
 
@@ -1035,6 +1062,8 @@ class UnifiedIndexService:
             query: Search query
             top_k: Maximum results (default from config)
             offset: Number of results to skip (for pagination)
+            query_filter: Optional dict of metadata fields to filter by.
+                          Example: {"journal_abbrev": "sensors", "publication_year": 2023}
 
         Returns:
             List of SearchResult sorted by score
@@ -1055,6 +1084,7 @@ class UnifiedIndexService:
                     query_vector=query_embedding,
                     limit=(offset + top_k) * 4,
                     offset=0,
+                    query_filter=query_filter,
                 )
             except Exception as e:
                 logger.error(f"Semantic search failed: {e}")
@@ -1062,9 +1092,23 @@ class UnifiedIndexService:
         # 3. Keyword search (Tantivy) — wide window
         keyword_results = []
         if self.tantivy:
+            # Build filter-augmented query for Tantivy
+            keyword_query_str = query
+            if query_filter:
+                filter_terms = []
+                for key, value in query_filter.items():
+                    if isinstance(value, list):
+                        for v in value:
+                            filter_terms.append(f"{key}:{v}")
+                    elif isinstance(value, str):
+                        filter_terms.append(f"{key}:{value}")
+                    elif isinstance(value, (int, float, bool)):
+                        filter_terms.append(f"{key}:{value}")
+                if filter_terms:
+                    keyword_query_str = f"({query}) AND ({' AND '.join(filter_terms)})"
             try:
                 keyword_results = self.tantivy.search(
-                    query_str=query,
+                    query_str=keyword_query_str,
                     limit=(offset + top_k) * 4,
                     offset=0,
                 )
@@ -1134,6 +1178,19 @@ class UnifiedIndexService:
         # Map by chunk_id
         results_map = {}
 
+        # Helper: extract metadata from Qdrant payload
+        def _meta(payload: dict) -> dict:
+            return {
+                "doi": payload.get("doi", ""),
+                "article_title": payload.get("article_title", ""),
+                "journal": payload.get("journal", ""),
+                "journal_abbrev": payload.get("journal_abbrev", ""),
+                "authors": payload.get("authors"),
+                "keywords": payload.get("keywords"),
+                "publication_year": payload.get("publication_year"),
+                "retracted": payload.get("retracted"),
+            }
+
         # Process semantic
         for r in semantic:
             chunk_id = r.payload.get("chunk_id", "")
@@ -1148,6 +1205,7 @@ class UnifiedIndexService:
                 final_score=0,
                 rank=0,
                 source="semantic",
+                **_meta(r.payload),
             )
 
         # Process keyword
@@ -1418,6 +1476,14 @@ class UnifiedIndexService:
                         "title": payload.get("title", ""),
                         "text": payload.get("text", ""),
                         "metadata": payload.get("metadata", {}),
+                        # Article-level metadata from Qdrant payload top-level keys
+                        "doi": payload.get("doi", ""),
+                        "article_title": payload.get("article_title", ""),
+                        "journal": payload.get("journal", ""),
+                        "journal_abbrev": payload.get("journal_abbrev", ""),
+                        "authors": payload.get("authors", []),
+                        "keywords": payload.get("keywords", []),
+                        "publication_year": payload.get("publication_year"),
                     }
 
                     # Only add if we have text (required for Tantivy)
@@ -1656,6 +1722,80 @@ class UnifiedIndexService:
         Metadata tracking is skipped here; the durable loop manages it in bulk.
         """
         return self.index_document(file_path, track_metadata=False)
+
+    def index_corpus_articles(
+        self,
+        articles: List[Any],
+        checkpoint_config: Optional[CheckpointConfig] = None,
+        progress_callback=None,
+    ) -> Dict[str, Any]:
+        """
+        Index peer-review corpus articles with metadata.
+
+        Each article (a CorpusArticle from src.corpus.scanner) carries a
+        metadata.json file.  Its sub-article .txt files are indexed
+        individually with the article metadata attached to every chunk.
+
+        Args:
+            articles: List of CorpusArticle objects
+            checkpoint_config: Checkpoint configuration
+            progress_callback: Optional callback(processed, total, current)
+
+        Returns:
+            dict with {"successful": int, "failed": int, "total": int}
+        """
+        from src.corpus.scanner import CorpusArticle
+        from src.models.metadata import ArticleMetadata
+
+        total = len(articles)
+        indexed_dirs: set = set()
+        result = {"successful": 0, "failed": 0, "total": total}
+
+        for idx, article in enumerate(articles):
+            if not isinstance(article, CorpusArticle):
+                continue
+            if not article.sub_article_paths:
+                result["failed"] += 1
+                continue
+
+            # Convert metadata to payload dict once
+            meta_payload = article.metadata.to_payload_dict() if isinstance(article.metadata, ArticleMetadata) else {}
+
+            success = True
+            for txt_path in article.sub_article_paths:
+                file_path = str(txt_path)
+                try:
+                    doc_result = self.index_document(
+                        file_path,
+                        track_metadata=False,
+                        article_metadata=meta_payload,
+                    )
+                    if not doc_result.success:
+                        success = False
+                except Exception as e:
+                    logger.error(f"Failed to index {file_path}: {e}")
+                    success = False
+
+            if success:
+                indexed_dirs.add(str(article.dir_path))
+                result["successful"] += 1
+            else:
+                result["failed"] += 1
+
+            if progress_callback:
+                progress_callback(idx + 1, total, str(article.article_id))
+
+            # Checkpoint after each article if configured
+            if checkpoint_config and (result["successful"] + result["failed"]) % max(checkpoint_config.commit_every_documents, 50) == 0:
+                self._save_metadata(indexed_dirs)
+
+        # Final metadata save
+        if indexed_dirs:
+            existing = self._get_indexed_files()
+            existing.update(indexed_dirs)
+            self._save_metadata(existing)
+
+        return result
 
     def index_documents_durable(
         self,

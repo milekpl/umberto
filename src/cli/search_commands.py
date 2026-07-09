@@ -30,24 +30,31 @@ logger = logging.getLogger(__name__)
 def _create_service(collection: str, keyword_only: bool = False) -> UnifiedIndexService:
     """Create service with appropriate config.
 
+    Qdrant runs in Docker — local mode is retired.
     For keyword-only mode, skip_embedding=True prevents the embedding model
     from loading (torch / sentence-transformers remain unimported).
     """
     config = IndexConfig()
     config.collection_name = collection
     config.skip_embedding = keyword_only
+    config.qdrant_connection_mode = "docker"
     return UnifiedIndexService(config)
 
 
 def _output_json(data: Any) -> None:
     """Write JSON-serializable data to stdout."""
-    json.dump(data, sys.stdout, indent=2, ensure_ascii=False, default=str)
-    sys.stdout.write("\n")
+    import io
+    # Ensure UTF-8 encoding regardless of system locale (fixes charmap errors
+    # with Unicode characters in document text on Windows cp1250 consoles).
+    stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
+    json.dump(data, stdout, indent=2, ensure_ascii=False, default=str)
+    stdout.write("\n")
+    stdout.flush()
 
 
 def _search_result_to_dict(r: SearchResult) -> Dict[str, Any]:
     """Convert unified SearchResult to a JSON-safe dict."""
-    return {
+    d: Dict[str, Any] = {
         "doc_id": r.doc_id,
         "chunk_id": r.chunk_id,
         "file_path": r.file_path,
@@ -59,6 +66,24 @@ def _search_result_to_dict(r: SearchResult) -> Dict[str, Any]:
         "rank": r.rank,
         "source": r.source,
     }
+    # Include metadata fields when present
+    if r.doi:
+        d["doi"] = r.doi
+    if r.article_title:
+        d["article_title"] = r.article_title
+    if r.journal:
+        d["journal"] = r.journal
+    if r.journal_abbrev:
+        d["journal_abbrev"] = r.journal_abbrev
+    if r.authors:
+        d["authors"] = r.authors
+    if r.keywords:
+        d["keywords"] = r.keywords
+    if r.publication_year is not None:
+        d["publication_year"] = r.publication_year
+    if r.retracted is not None:
+        d["retracted"] = r.retracted
+    return d
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +93,15 @@ def _search_result_to_dict(r: SearchResult) -> Dict[str, Any]:
 def cmd_search(args: argparse.Namespace) -> int:
     """Hybrid or keyword-only search."""
     try:
+        # Parse --filter JSON string
+        query_filter = None
+        if hasattr(args, 'filter') and args.filter:
+            try:
+                query_filter = json.loads(args.filter)
+            except json.JSONDecodeError as e:
+                print(f"ERROR: Invalid --filter JSON: {e}", file=sys.stderr)
+                return 1
+
         service = _create_service(args.collection, keyword_only=args.keyword_only)
 
         if args.keyword_only:
@@ -76,8 +110,22 @@ def cmd_search(args: argparse.Namespace) -> int:
                 print("ERROR: Tantivy keyword search not available", file=sys.stderr)
                 return 1
 
+            keyword_query_str = args.query
+            if query_filter:
+                filter_terms = []
+                for key, value in query_filter.items():
+                    if isinstance(value, list):
+                        for v in value:
+                            filter_terms.append(f"{key}:{v}")
+                    elif isinstance(value, str):
+                        filter_terms.append(f"{key}:{value}")
+                    elif isinstance(value, (int, float, bool)):
+                        filter_terms.append(f"{key}:{value}")
+                if filter_terms:
+                    keyword_query_str = f"({args.query}) AND ({' AND '.join(filter_terms)})"
+
             tantivy_results = service.tantivy.search(
-                query_str=args.query,
+                query_str=keyword_query_str,
                 limit=args.top_k + args.offset,
                 offset=args.offset,
             )
@@ -96,7 +144,10 @@ def cmd_search(args: argparse.Namespace) -> int:
                 for i, r in enumerate(tantivy_results)
             ]
         else:
-            results = service.search(query=args.query, top_k=args.top_k, offset=args.offset)
+            results = service.search(
+                query=args.query, top_k=args.top_k, offset=args.offset,
+                query_filter=args.filter,
+            )
 
         if args.json:
             _output_json([_search_result_to_dict(r) for r in results])
@@ -260,6 +311,8 @@ def create_search_parsers(subparsers) -> None:
     p.add_argument("--json", action="store_true", help="Output as JSON (for agent use)")
     p.add_argument("--collection", type=str, default="umberto",
                    help="Collection name (default: umberto)")
+    p.add_argument("--filter", type=str, default=None,
+                   help='JSON metadata filter: --filter \'{"journal_abbrev": "sensors", "publication_year": 2023}\'')
     p.set_defaults(func=cmd_search)
 
     # list
