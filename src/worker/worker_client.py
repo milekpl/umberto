@@ -28,6 +28,7 @@ _PROJECT_ROOT = _HERE.parents[2]  # src/worker -> src -> project_root
 _WORKER_SCRIPT = _HERE.parent / "indexing_worker.py"
 
 from src.config import JOBS_FILE as _JOBS_FILE, STATUS_FILE as _STATUS_FILE, LOCK_FILE as _LOCK_FILE
+from src.config import APP_DATA_DIR as _DATA_DIR
 from src.utils.file_lock import file_lock
 
 _SERVICE_NAME = "UmbertoIndexer"
@@ -251,21 +252,30 @@ def ensure_worker_running() -> Optional[subprocess.Popen]:
     if is_worker_running():
         return None
 
+    import os
+
+    # Use pythonw.exe to avoid flashing a console window on Windows.
     python = sys.executable
+    if sys.platform == "win32":
+        pythonw = python.replace("python.exe", "pythonw.exe")
+        if os.path.exists(pythonw):
+            python = pythonw
     cmd = [python, str(_WORKER_SCRIPT)]
 
     kwargs: dict = {
         "cwd": str(_PROJECT_ROOT),
         "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
     }
 
     if sys.platform == "win32":
-        # CREATE_NEW_PROCESS_GROUP + DETACHED_PROCESS so the child survives
-        # the parent terminal/Streamlit process closing.
-        CREATE_NEW_PROCESS_GROUP = 0x00000200
+        # Route stderr to a log file so worker crashes are debuggable.
+        # CREATE_NO_WINDOW + DETACHED_PROCESS = no console flash + survives parent.
+        log_path = _PROJECT_ROOT / "data" / "worker_stderr.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        kwargs["stderr"] = open(log_path, "a")
+        CREATE_NO_WINDOW = 0x08000000
         DETACHED_PROCESS = 0x00000008
-        kwargs["creationflags"] = CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS
+        kwargs["creationflags"] = CREATE_NO_WINDOW | DETACHED_PROCESS
     else:
         # On POSIX, start_new_session=True detaches from the parent's process group.
         kwargs["start_new_session"] = True
@@ -339,6 +349,12 @@ def _write_jobs(data: dict) -> None:
 
 
 def _pid_is_alive(pid: int) -> bool:
+    """Return True if *pid* appears to be our indexing_worker process.
+
+    When psutil is available the check is reliable (cmdline inspection).
+    Without it we fall back to os.kill + staleness heuristic to avoid
+    misidentifying a recycled PID as our worker.
+    """
     try:
         import psutil
         if not psutil.pid_exists(pid):
@@ -351,8 +367,34 @@ def _pid_is_alive(pid: int) -> bool:
             # Cannot inspect cmdline — conservatively assume it is still our worker
             return True
     except ImportError:
+        pass
+
+    # Fallback: PID exists but may be recycled. Corroborate with the
+    # worker_status.json last_updated timestamp — if it is stale the
+    # worker is dead regardless of whether the PID exists.
+    try:
+        os.kill(pid, 0)
+    except (OSError, ProcessLookupError):
+        return False
+
+    # PID exists — double-check against status-file staleness.
+    stale = _status_is_stale()
+    if stale:
+        # PID exists but status is stale → orphaned PID, not our worker.
+        # Clean up the lock file so a new worker can start.
         try:
-            os.kill(pid, 0)
-            return True
-        except (OSError, ProcessLookupError):
-            return False
+            _LOCK_FILE.unlink(missing_ok=True)
+        except Exception:
+            pass
+        return False
+    return True
+
+
+def _status_is_stale(max_age_seconds: int = 120) -> bool:
+    """Return True if the worker status file hasn't been updated recently."""
+    try:
+        mtime = _STATUS_FILE.stat().st_mtime
+        import time
+        return (time.time() - mtime) > max_age_seconds
+    except (OSError, FileNotFoundError):
+        return True

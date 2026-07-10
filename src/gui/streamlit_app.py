@@ -299,19 +299,6 @@ def _file_exists(path: str) -> bool:
     return os.path.exists(path)
 
 
-_PREVIEW_MAX_CHARS = 3000
-
-@st.cache_data(show_spinner=False, max_entries=20)
-def _extract_preview(file_path: str) -> str:
-    """Extract first _PREVIEW_MAX_CHARS chars from a file. Cached so repeated opens are free."""
-    from src.services.document_extractor import DocumentExtractor
-    result = DocumentExtractor().extract(file_path)
-    if not result.success:
-        raise RuntimeError(result.error or "Extraction failed")
-    text = result.text or ""
-    return text[:_PREVIEW_MAX_CHARS] if len(text) > _PREVIEW_MAX_CHARS else text
-
-
 # Results per page — each page fetches exactly this many from the backend
 _PAGE_SIZE = 10
 
@@ -782,12 +769,7 @@ tab_search, tab_documents, tab_collections, tab_settings = st.tabs(
 # ---------------------------------------------------------------------------
 
 with tab_search:
-    col1, col2 = st.columns([5, 1])
-    with col1:
-        query = st.text_input(_t("Search"), placeholder=_t("Enter your search query..."), label_visibility="collapsed")
-    with col2:
-        st.write("")  # vertical alignment spacer
-        search_clicked = st.button(_t("Search"), use_container_width=True)
+    query = st.text_input(_t("Search"), placeholder=_t("Enter your search query..."), label_visibility="collapsed")
 
     search_mode = st.radio(
         _t("Search Mode"),
@@ -796,9 +778,13 @@ with tab_search:
         horizontal=True,
     )
 
-    # Reset to page 0 when the search identity changes or Search button is clicked
+    # Reset to page 0 when the search identity changes
     query_key = (selected_collection, search_mode, query)
-    if query_key != st.session_state.get("_search_query_key") or search_clicked:
+    if query_key != st.session_state.get("_search_query_key"):
+        # Clear any open full-text expanders from the previous search
+        for k in list(st.session_state.keys()):
+            if k.startswith("show_fulltext_"):
+                del st.session_state[k]
         st.session_state["_search_query_key"] = query_key
         st.session_state["results_page"] = 0
 
@@ -822,23 +808,22 @@ with tab_search:
                             limit=_PAGE_SIZE,
                             offset=offset,
                         )
-                        # Qdrant payloads don't store text; batch-lookup snippets from Tantivy
+                        # Fill missing text from Tantivy
                         text_lookup: dict = {}
                         if index_service.tantivy:
-                            doc_ids = [
-                                r.payload.get("doc_id", "")
-                                for r in qdrant_results
-                                if r.payload.get("doc_id")
-                            ]
+                            doc_ids = list({r.payload.get("doc_id", "") for r in qdrant_results if r.payload.get("doc_id")})
                             if doc_ids:
                                 tantivy_hits = index_service.tantivy.search(
                                     query_str=query,
-                                    limit=len(doc_ids) * 3,
+                                    limit=len(doc_ids) * 100,
                                     doc_filter=doc_ids,
                                 )
+                                # Keep best snippet per doc_id
                                 for hit in tantivy_hits:
-                                    if hit.doc_id not in text_lookup:
+                                    if hit.doc_id not in text_lookup or hit.score > text_lookup.get("_score", 0):
                                         text_lookup[hit.doc_id] = hit.text
+                                        text_lookup["_score"] = hit.score
+                                text_lookup.pop("_score", None)
                         results = [
                             SearchResult(
                                 doc_id=r.payload.get("doc_id", str(r.point_id)),
@@ -889,12 +874,19 @@ with tab_search:
     st.divider()
 
     if results is not None and query:
-        has_more = len(results) >= _PAGE_SIZE
+        # Deduplicate by doc_id — keep the best chunk per document
+        seen: dict = {}
+        for r in results:
+            if r.doc_id not in seen or r.final_score > seen[r.doc_id].final_score:
+                seen[r.doc_id] = r
+        deduped = sorted(seen.values(), key=lambda x: x.final_score, reverse=True)
 
-        if results:
+        has_more = len(deduped) >= _PAGE_SIZE
+
+        if deduped:
             st.write(f"**Page {page + 1}**" + ("" if has_more else _t(" \u2014 end of results")))
 
-            for local_i, result in enumerate(results):
+            for local_i, result in enumerate(deduped):
                 i = offset + local_i + 1  # stable 1-based global index for widget keys
                 with st.container():
                     col_result, col_score = st.columns([4, 1])
@@ -904,7 +896,7 @@ with tab_search:
                         st.code(file_path, language=None)
 
                         if _file_exists(file_path):
-                            col_open, col_preview = st.columns([1, 4])
+                            col_open, col_fulltext = st.columns([1, 4])
                             with col_open:
                                 if st.button(_t("Open"), key=f"open_{i}"):
                                     import subprocess
@@ -914,21 +906,30 @@ with tab_search:
                                         stdout=subprocess.DEVNULL,
                                         stderr=subprocess.DEVNULL,
                                     )
-                            with col_preview:
-                                if st.button(_t("Preview"), key=f"preview_btn_{i}"):
-                                    st.session_state[f"show_preview_{i}"] = not st.session_state.get(f"show_preview_{i}", False)
-                                if st.session_state.get(f"show_preview_{i}"):
-                                    with st.spinner(_t("Extracting...")):
+                            with col_fulltext:
+                                if st.button(_t("Full text"), key=f"fulltext_btn_{i}"):
+                                    st.session_state[f"show_fulltext_{i}"] = not st.session_state.get(f"show_fulltext_{i}", False)
+                                if st.session_state.get(f"show_fulltext_{i}"):
+                                    with st.spinner(_t("Loading full text...")):
                                         try:
-                                            text = _extract_preview(file_path)
-                                            st.text_area(_t("Content"), text, height=200, key=f"preview_{i}")
+                                            chunks = index_service.qdrant.get_points_by_doc_id(result.doc_id)
+                                            if chunks:
+                                                texts = []
+                                                for c in sorted(chunks, key=lambda x: x.payload.get("metadata", {}).get("chunk_index", 0)):
+                                                    texts.append(c.payload.get("text", ""))
+                                                full = "\n\n".join(texts)
+                                                st.text_area(_t("Full document"), full, height=400, key=f"fulltext_{i}")
+                                            else:
+                                                st.caption(_t("No text available"))
                                         except Exception as e:
-                                            st.error(_t("Preview error: {error}", error=e))
+                                            st.error(_t("Error: {error}", error=e))
                         else:
                             st.caption(_t("File not found"))
 
-                        if result.text:
-                            st.write(result.text[:300] + "..." if len(result.text) > 300 else result.text)
+                        # Snippet: best chunk text, longer
+                        snippet = result.text or ""
+                        if snippet:
+                            st.write(snippet[:600] + ("..." if len(snippet) > 600 else ""))
 
                     with col_score:
                         score = result.final_score if hasattr(result, "final_score") else result.score

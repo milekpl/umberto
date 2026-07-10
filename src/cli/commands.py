@@ -61,6 +61,10 @@ def cmd_index(args) -> int:
     logger = logging.getLogger(__name__)
 
     try:
+        # Prune mode: just clean orphans, don't index
+        if getattr(args, 'prune', False):
+            return _cmd_prune(args)
+
         # Load configuration
         print("[{}] Loading configuration...".format(datetime.now().strftime("%H:%M:%S")))
 
@@ -401,6 +405,38 @@ def cmd_rebuild_keyword(args) -> int:
         return 1
 
 
+def _cmd_prune(args) -> int:
+    """Prune orphaned documents (files no longer on disk)."""
+    from src.services.index_service import UnifiedIndexService, IndexConfig
+    from datetime import datetime
+
+    collection_name = getattr(args, 'collection', 'umberto')
+    print(f"Umberto — Prune Orphans")
+    print(f"  Collection: {collection_name}")
+    print("=" * 40)
+
+    config = IndexConfig()
+    config.collection_name = collection_name
+    config.skip_embedding = True
+    svc = UnifiedIndexService(config)
+
+    def progress(p, t):
+        print(f"  Checking {p}/{t}...", end="\r")
+
+    print("Scanning for orphaned files...")
+    result = svc.prune_orphans(progress_callback=progress)
+    print()
+    print(f"  Checked: {result['checked']}")
+    print(f"  Deleted: {result['deleted']}")
+    print(f"  Failed:  {result['failed']}")
+    if result["errors"]:
+        print(f"  Errors:")
+        for e in result["errors"][:5]:
+            print(f"    {e}")
+    svc.close()
+    return 0
+
+
 def cmd_deduplicate(args) -> int:
     """Remove duplicate chunks by file_path."""
     import logging
@@ -571,6 +607,11 @@ def create_parser() -> argparse.ArgumentParser:
         '--clear-checkpoints',
         action='store_true',
         help='Clear checkpoints before starting'
+    )
+    index_parser.add_argument(
+        '--prune',
+        action='store_true',
+        help='Remove chunks for files that no longer exist on disk (no indexing)'
     )
     index_parser.add_argument(
         '--batch-size',

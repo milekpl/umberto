@@ -429,6 +429,34 @@ class TantivySearch:
             logger.error(f"Delete failed: {e}")
             return 0
 
+    def _delete_by_chunks(self, chunk_ids: List[str]) -> int:
+        """
+        Delete chunks by chunk_id (used by deduplicate_by_filepath).
+
+        Args:
+            chunk_ids: List of chunk_id strings to delete
+
+        Returns:
+            Number of chunks deleted
+        """
+        if not chunk_ids:
+            return 0
+        try:
+            if not self._use_tantivy:
+                before = len(self._in_memory_docs)
+                self._in_memory_docs = [d for d in self._in_memory_docs if d.get("chunk_id") not in chunk_ids]
+                return before - len(self._in_memory_docs)
+
+            with self._index.writer() as writer:
+                total = 0
+                for cid in chunk_ids:
+                    total += writer.delete_documents_by_term("chunk_id", cid)
+            self._index.reload()
+            return total
+        except Exception as e:
+            logger.error(f"_delete_by_chunks failed: {e}")
+            return 0
+
     def optimize(self) -> None:
         """Optimize index for better search performance."""
         try:

@@ -40,6 +40,7 @@ from src.services.checkpoint_manager import CheckpointManager
 from src.services.collection_manager import CollectionManager
 from src.models.checkpoint import CheckpointConfig
 from src.config import JOBS_FILE as _JOBS_FILE, STATUS_FILE as _STATUS_FILE, LOCK_FILE as _LOCK_FILE
+from src.config import APP_DATA_DIR as _DATA_DIR
 from src.utils.file_lock import file_lock
 
 logger = logging.getLogger(__name__)
@@ -450,7 +451,7 @@ class IndexingWorker:
             return
 
         for collection in collections:
-            checkpoint_dir = str(_DATA_DIR / "qdrant" / ".checkpoints")
+            checkpoint_dir = str(_DATA_DIR / "checkpoints")
             try:
                 cm = CheckpointManager(checkpoint_dir=checkpoint_dir)
                 if not cm.has_checkpoint():

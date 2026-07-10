@@ -527,7 +527,43 @@ class UnifiedIndexService:
         metadata = self._load_metadata()
         if metadata and "indexed_files" in metadata:
             return set(metadata["indexed_files"])
+        logger.warning(
+            "Indexed-files sidecar missing for '%s'. "
+            "Will re-index (chunk-level dedup prevents duplication). "
+            "One pass regenerates the sidecar.",
+            self.config.collection_name,
+        )
         return set()
+
+    def _scroll_indexed_files(self) -> set:
+        """Scroll Qdrant for unique file_path values (slow, use only for sidecar recovery)."""
+        indexed: set = set()
+        if not self.qdrant:
+            return indexed
+        try:
+            offset = None
+            while True:
+                scroll_result = self.qdrant.client.scroll(
+                    collection_name=self.config.collection_name,
+                    limit=10000,
+                    with_payload=True,
+                    with_vectors=False,
+                    offset=offset,
+                )
+                points = scroll_result[0]
+                if not points:
+                    break
+                for p in points:
+                    fp = (p.payload or {}).get("file_path", "")
+                    if fp:
+                        indexed.add(fp)
+                offset = scroll_result[1]
+                if offset is None:
+                    break
+            logger.info("Reconstructed %d indexed files from Qdrant scroll", len(indexed))
+        except Exception as e:
+            logger.warning("Failed to scroll Qdrant for indexed file list: %s", e)
+        return indexed
 
     def get_indexed_files_count(self) -> int:
         """Get count of unique indexed files without loading the full list."""
@@ -692,8 +728,9 @@ class UnifiedIndexService:
                 error=extracted.error,
             )
 
-        # 2. Generate doc_id
+        # 2. Generate doc_id and content hash
         doc_id = f"doc_{hashlib.md5(file_path.encode()).hexdigest()[:12]}"
+        content_hash = hashlib.md5(extracted.text.encode("utf-8", errors="replace")).hexdigest()
 
         # 3. Chunk text
         chunker = TextChunker(
@@ -722,6 +759,9 @@ class UnifiedIndexService:
         if article_metadata:
             for c in chunks:
                 c["article_metadata"] = article_metadata
+        # Also carry content hash
+        for c in chunks:
+            c["content_hash"] = content_hash
 
         try:
             # 4. Generate embeddings
@@ -741,6 +781,7 @@ class UnifiedIndexService:
                         "title": c["title"],
                         "text": c["text"],
                         "mtime": file_mtime,
+                        "content_hash": content_hash,
                         "metadata": {**c["metadata"], **extracted.metadata},
                         # Article-level metadata (top-level for direct filtering)
                         **(article_metadata or {}),
@@ -895,6 +936,11 @@ class UnifiedIndexService:
                         )
                         continue
 
+                    # Content hash for dedup
+                    content_hash = hashlib.md5(extracted.text.encode("utf-8", errors="replace")).hexdigest()
+                    for c in chunks:
+                        c["content_hash"] = content_hash
+
                     all_chunks.extend(chunks)
                     all_extracted.append((file_path, extracted, doc_id))
 
@@ -978,6 +1024,7 @@ class UnifiedIndexService:
                         "file_path": chunk["file_path"],
                         "title": chunk["title"],
                         "text": chunk["text"],
+                        "content_hash": chunk.get("content_hash", ""),
                         "metadata": {**chunk.get("metadata", {}), **extracted_meta},
                     })
 
@@ -1117,11 +1164,24 @@ class UnifiedIndexService:
             except Exception as e:
                 logger.error(f"Keyword search failed: {e}")
 
-        # 4. Fuse the full window, then slice for pagination
+        # 4. Fuse the full window
         fused = self._fuse_results(semantic_results, keyword_results, (offset + top_k) * 4)
-        results = fused[offset:offset + top_k]
 
-        # 5. Fill missing text snippets for semantic-only results (Qdrant payloads omit text)
+        # 5. Deduplicate by doc_id — keep only the best chunk per document.
+        #    This ensures each result is a unique document, and the snippet
+        #    shown is the highest-scoring chunk for that document.
+        seen: Dict[str, SearchResult] = {}
+        for r in fused:
+            if r.doc_id not in seen or r.final_score > seen[r.doc_id].final_score:
+                seen[r.doc_id] = r
+        deduped = sorted(seen.values(), key=lambda x: x.final_score, reverse=True)
+
+        # 6. Slice for pagination
+        results = deduped[offset:offset + top_k]
+
+        # 7. Fill missing text snippets for results from Qdrant-only chunks
+        if self.tantivy:
+            missing_doc_ids = [r.doc_id for r in results if not r.text and r.doc_id]
         if self.tantivy:
             missing_doc_ids = [r.doc_id for r in results if not r.text and r.doc_id]
             if missing_doc_ids:
@@ -1705,6 +1765,88 @@ class UnifiedIndexService:
                 tantivy_search=self.tantivy
             )
         return self._sync_manager.get_health_status()
+
+    def prune_orphans(self, progress_callback=None) -> Dict[str, Any]:
+        """
+        Remove chunks for files that no longer exist on disk.
+
+        Scrolls Qdrant for all unique file_path values, checks each path,
+        and deletes chunks for missing files.
+
+        Returns dict with {checked, deleted, failed, errors}.
+        """
+        result = {"checked": 0, "deleted": 0, "failed": 0, "errors": []}
+        if not self.qdrant:
+            result["errors"].append("Qdrant not available")
+            return result
+
+        # Collect unique file_paths from Qdrant
+        file_paths: set = set()
+        try:
+            offset = None
+            while True:
+                scroll_result = self.qdrant.client.scroll(
+                    collection_name=self.config.collection_name,
+                    limit=10000,
+                    with_payload=["file_path"],
+                    with_vectors=False,
+                    offset=offset,
+                )
+                points = scroll_result[0]
+                if not points:
+                    break
+                for p in points:
+                    fp = (p.payload or {}).get("file_path", "")
+                    if fp:
+                        file_paths.add(fp)
+                offset = scroll_result[1] if len(scroll_result) > 1 else None
+                if not offset:
+                    break
+        except Exception as e:
+            result["errors"].append(f"Scroll failed: {e}")
+            return result
+
+        result["checked"] = len(file_paths)
+        total = len(file_paths)
+
+        for i, fp in enumerate(sorted(file_paths)):
+            if progress_callback:
+                progress_callback(i + 1, total)
+
+            if os.path.exists(fp):
+                continue
+
+            # File gone — find all doc_ids for this file_path and delete them
+            try:
+                from qdrant_client.models import MatchValue, FieldCondition, Filter
+                scroll2 = self.qdrant.client.scroll(
+                    collection_name=self.config.collection_name,
+                    limit=10000,
+                    with_payload=["doc_id"],
+                    with_vectors=False,
+                    scroll_filter=Filter(must=[FieldCondition(key="file_path", match=MatchValue(value=fp))]),
+                )
+                doc_ids = set()
+                for p in scroll2[0]:
+                    did = (p.payload or {}).get("doc_id", "")
+                    if did:
+                        doc_ids.add(did)
+
+                for did in doc_ids:
+                    self.delete_document(did)
+                result["deleted"] += len(doc_ids)
+
+                # Update sidecar
+                indexed = self._get_indexed_files()
+                if fp in indexed:
+                    indexed.discard(fp)
+                    self._save_metadata(indexed)
+
+            except Exception as e:
+                result["errors"].append(f"Failed to delete {fp}: {e}")
+                result["failed"] += 1
+
+        return result
 
     def sync_tantivy(self) -> dict:
         """Sync Tantivy to match Qdrant state."""
