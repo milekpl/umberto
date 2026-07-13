@@ -12,7 +12,8 @@ A local document search application with dual-index architecture: vector embeddi
 - **Multi-Format**: PDF, DOCX, EPUB, ODT, DJVU, TXT, MD, HTML
 - **Persistent Storage**: Qdrant vector DB + Tantivy full-text index on disk
 - **Durable Indexing**: Checkpoint-based batch indexing with resume
-- **Agent-Friendly CLI**: JSON output for AI agent integration (Command Code, Claude Code, MCP)
+- **Agent-Friendly CLI**: JSON output for AI agent integration
+- **MCP Server**: Model Context Protocol tools for Claude Desktop, Cursor, and other AI agents
 - **Web UI**: Streamlit-based GUI for visual search and collection management
 - **Local Processing**: 100% local - no cloud dependencies
 - **Memory-Aware**: Adaptive batch sizing and OOM recovery
@@ -193,6 +194,64 @@ Features:
 - Worker status monitoring sidebar
 - First-run setup wizard
 
+## MCP Server (Model Context Protocol)
+
+Umberto exposes its search and retrieval capabilities as MCP tools, allowing AI agents (Claude Desktop, Cursor, etc.) to search your indexed documents.
+
+### Available Tools
+
+| Tool | Description |
+|------|-------------|
+| `list_collections` | List all document collections |
+| `get_stats` | Get index statistics (chunks, documents, Qdrant points) |
+| `list_documents` | List indexed documents with optional title filter |
+| `search` | Hybrid, semantic, or keyword search with filters and pagination |
+| `get_document` | Get full document text by doc_id |
+| `get_file_path` | Get original file path for a document |
+| `get_context` | Get surrounding chunks for expanded context |
+
+### Running the MCP Server
+
+```bash
+# Stdio transport (default — for Claude Desktop, Cursor)
+python -m src.mcp.server
+
+# HTTP transport (for remote access or web-based agents)
+python -m src.mcp.server --http --port 8765
+```
+
+### Claude Desktop Configuration
+
+Add to `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "umberto": {
+      "command": "python",
+      "args": ["-m", "src.mcp.server"],
+      "cwd": "D:\\git\\umberto"
+    }
+  }
+}
+```
+
+### Search Modes
+
+| Mode | Description |
+|------|-------------|
+| `hybrid` | Combined semantic + keyword (default, recommended) |
+| `semantic` | Vector similarity search only |
+| `keyword` | Full-text BM25 search only (fast, no embedding model) |
+
+### Search Content Levels
+
+| Level | Description |
+|-------|-------------|
+| `snippet` | Best matching chunk (default) |
+| `full_text` | Reconstructed full document text |
+| `metadata_only` | Metadata fields only, no text |
+
 ## Python API
 
 ### Index and Search
@@ -274,9 +333,9 @@ $APP_DATA_DIR/
 ## Architecture
 
 ```
-           ┌─────────────────────┐
-           │   CLI / Agent / GUI │
-           └────────┬────────────┘
+           ┌──────────────────────────┐
+           │ CLI / Agent / GUI / MCP  │
+           └────────┬─────────────────┘
                     │
            ┌────────▼────────────┐
            │ UnifiedIndexService │
@@ -291,19 +350,22 @@ $APP_DATA_DIR/
 ## Testing
 
 ```bash
-# All tests
+# All tests (unit + integration)
 pytest tests/ -v
+
+# E2E tests (requires Docker Qdrant on localhost:6333)
+UMBERTO_E2E=1 pytest tests/ -v
+
+# MCP server E2E tests only
+UMBERTO_E2E=1 pytest tests/test_mcp_server.py -v
+
+# Fast tests only (skip slow E2E)
+pytest tests/ -m "not slow"
 
 # Coverage
 coverage run -m pytest
 coverage report -m
-
-# Markers
-pytest tests/ -m "not slow"           # Fast tests only
-pytest tests/ -m "integration"        # Integration tests
 ```
-
-Test files: `test_services.py`, `test_checkpoint.py`, `test_checkpoint_manager.py`, `test_error_logger.py`, `test_errors.py`, `test_gui.py`, `test_streamlit_e2e.py`, `test_incremental_indexing.py`, `test_sync_manager.py`
 
 ## Troubleshooting
 
@@ -336,14 +398,6 @@ umberto/
 │   ├── cli/
 │   │   ├── commands.py          # Indexing CLI commands
 │   │   └── search_commands.py   # Search/retrieval CLI commands (agent-facing)
-│   ├── core/
-│   │   ├── device_manager.py    # GPU/CPU detection
-│   │   ├── memory_monitor.py    # Memory tracking & OOM handling
-│   │   ├── model_loader.py      # Model loading (legacy tier system)
-│   │   ├── document_processor.py
-│   │   ├── search_service.py    # Legacy in-memory search
-│   │   ├── gui_status.py        # GPU status for UI
-│   │   └── __init__.py          # Module exports
 │   ├── services/
 │   │   ├── index_service.py     # Unified indexing + search orchestrator
 │   │   ├── qdrant_manager.py    # Qdrant vector DB
@@ -353,12 +407,20 @@ umberto/
 │   │   ├── checkpoint_manager.py# Durable indexing checkpoints
 │   │   ├── sync_manager.py      # Qdrant ↔ Tantivy sync
 │   │   └── error_logger.py      # Structured error logging
+│   ├── mcp/
+│   │   ├── server.py            # MCP server (stdio + tools)
+│   │   ├── server_http.py       # MCP server (HTTP transport)
+│   │   └── __main__.py          # python -m src.mcp entry point
 │   ├── models/                  # Data models (dataclasses)
 │   ├── worker/                  # Background indexing worker
 │   ├── utils/                   # Utilities (file locking)
 │   ├── config.py                # Central configuration
-│   └── gui/                     # Streamlit + PyQt UIs
-├── tests/                       # 9 test files
+│   └── gui/                     # Streamlit web UI
+├── tests/
+│   ├── test_mcp_server.py       # MCP server E2E tests
+│   ├── test_services.py         # Service layer tests
+│   ├── test_incremental_indexing.py # E2E durability tests
+│   └── ...                      # Other test files
 ├── configs/
 │   └── default_config.json      # Legacy config (not used by main code)
 ├── start_qdrant_docker.bat      # Docker launcher

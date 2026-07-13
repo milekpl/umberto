@@ -1380,6 +1380,10 @@ class UnifiedIndexService:
 
         self._stats.embedding_model = self.config.embedding_model
 
+        # total_chunks == qdrant_points (each Qdrant point is one chunk)
+        if self._stats.total_chunks == 0:
+            self._stats.total_chunks = self._stats.qdrant_points
+
         return self._stats
 
     def list_indexed_documents(self) -> List[Tuple[str, str, int, float]]:

@@ -1,0 +1,592 @@
+"""
+Umberto MCP Server
+
+Exposes document search and retrieval as MCP tools.
+Run with: python -m src.mcp.server (stdio) or python -m src.mcp.server --http (HTTP)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+# Ensure src is importable
+_src_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _src_path not in sys.path:
+    sys.path.insert(0, _src_path)
+
+from mcp.server.fastmcp import FastMCP, Context
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Lifespan context
+# ---------------------------------------------------------------------------
+
+@dataclass
+class AppContext:
+    """Shared state across tool calls."""
+    services: Dict[str, Any] = field(default_factory=dict)
+
+
+def _get_service(collection: str, ctx: AppContext):
+    """Get or create a UnifiedIndexService for a collection."""
+    from src.services.index_service import UnifiedIndexService, IndexConfig
+
+    if collection in ctx.services:
+        return ctx.services[collection]
+
+    config = IndexConfig()
+    config.collection_name = collection
+    config.qdrant_connection_mode = "docker"
+    config.skip_embedding = True
+
+    svc = UnifiedIndexService(config)
+    ctx.services[collection] = svc
+    return svc
+
+
+def _ensure_search_service(collection: str, ctx: AppContext):
+    """Get or create a service with embedding support for search."""
+    from src.services.index_service import UnifiedIndexService, IndexConfig
+
+    if collection in ctx.services:
+        svc = ctx.services[collection]
+        if svc.config.skip_embedding:
+            svc.close()
+            del ctx.services[collection]
+        else:
+            return svc
+
+    config = IndexConfig()
+    config.collection_name = collection
+    config.qdrant_connection_mode = "docker"
+    config.skip_embedding = False
+
+    svc = UnifiedIndexService(config)
+    ctx.services[collection] = svc
+    return svc
+
+
+@asynccontextmanager
+async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
+    """Manage UnifiedIndexService lifecycle."""
+    ctx = AppContext()
+    try:
+        yield ctx
+    finally:
+        for svc in ctx.services.values():
+            try:
+                svc.close()
+            except Exception:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# App factory
+# ---------------------------------------------------------------------------
+
+def create_app() -> FastMCP:
+    """Create and configure the FastMCP server."""
+    app = FastMCP(
+        "Umberto",
+        lifespan=app_lifespan,
+        instructions=(
+            "Umberto document search server. "
+            "Search indexed PDF, DOCX, EPUB and text documents using "
+            "hybrid (semantic + keyword), semantic-only, or keyword-only modes. "
+            "Retrieve full document text or original file contents."
+        ),
+    )
+
+    # -----------------------------------------------------------------------
+    # list_collections
+    # -----------------------------------------------------------------------
+    @app.tool()
+    def list_collections(ctx: Context) -> str:
+        """List all available document collections.
+
+        Returns a JSON array of collections with their names, source folders,
+        descriptions, and embedding models.
+        """
+        from src.services.collection_manager import CollectionManager
+
+        try:
+            mgr = CollectionManager()
+            collections = mgr.get_collections()
+            return json.dumps([
+                {
+                    "name": c.name,
+                    "source_folders": c.source_folders,
+                    "description": c.description,
+                    "embedding_model": c.embedding_model,
+                }
+                for c in collections
+            ])
+        except Exception as e:
+            logger.exception("list_collections failed")
+            return json.dumps({"error": str(e)})
+
+    # -----------------------------------------------------------------------
+    # get_stats
+    # -----------------------------------------------------------------------
+    @app.tool()
+    def get_stats(collection: str = "umberto", ctx: Context = None) -> str:
+        """Get index statistics for a collection.
+
+        Returns total documents, chunks, Qdrant points, Tantivy docs,
+        unique documents, and embedding model info.
+        """
+        try:
+            app_ctx = ctx.request_context.lifespan_context
+            service = _get_service(collection, app_ctx)
+            stats = service.get_stats()
+            return json.dumps({
+                "total_documents": stats.total_documents,
+                "total_chunks": stats.total_chunks,
+                "qdrant_points": stats.qdrant_points,
+                "tantivy_docs": stats.tantivy_docs,
+                "unique_documents": stats.unique_documents,
+                "embedding_model": stats.embedding_model,
+            })
+        except Exception as e:
+            logger.exception("get_stats failed")
+            return json.dumps({"error": str(e)})
+
+    # -----------------------------------------------------------------------
+    # list_documents
+    # -----------------------------------------------------------------------
+    @app.tool()
+    def list_documents(
+        collection: str = "umberto",
+        query: Optional[str] = None,
+        ctx: Context = None,
+    ) -> str:
+        """List all indexed documents in a collection.
+
+        Optionally filter by title substring using the query parameter.
+        Returns a JSON array with file paths, titles, chunk counts, and modification times.
+        """
+        try:
+            app_ctx = ctx.request_context.lifespan_context
+            service = _get_service(collection, app_ctx)
+            documents = service.list_indexed_documents()
+
+            results = []
+            for file_path, title, chunks, mtime in documents:
+                if query and query.lower() not in title.lower():
+                    continue
+                results.append({
+                    "file_path": file_path,
+                    "title": title,
+                    "chunks": chunks,
+                    "mtime": mtime,
+                })
+            return json.dumps(results)
+        except Exception as e:
+            logger.exception("list_documents failed")
+            return json.dumps({"error": str(e)})
+
+    # -----------------------------------------------------------------------
+    # search
+    # -----------------------------------------------------------------------
+    @app.tool()
+    def search(
+        query: str,
+        collection: str = "umberto",
+        mode: str = "hybrid",
+        top_k: int = 10,
+        offset: int = 0,
+        filter: Optional[Dict[str, Any]] = None,
+        content: str = "snippet",
+        ctx: Context = None,
+    ) -> str:
+        """Search indexed documents.
+
+        Modes:
+          - hybrid: Combined semantic + keyword search (recommended)
+          - semantic: Vector similarity search only
+          - keyword: Full-text BM25 search only
+
+        Content levels:
+          - snippet: Best matching chunk (default)
+          - full_text: Reconstructed full document text
+          - metadata_only: No text, metadata fields only
+
+        Filter is a dict of metadata fields, e.g.:
+          {"journal_abbrev": "sensors", "publication_year": 2023}
+        """
+        try:
+            app_ctx = ctx.request_context.lifespan_context
+
+            if mode == "keyword":
+                service = _get_service(collection, app_ctx)
+                if not service.tantivy:
+                    return json.dumps({"error": "Tantivy keyword search not available"})
+
+                keyword_query = query
+                if filter:
+                    filter_terms = []
+                    for key, value in filter.items():
+                        if isinstance(value, list):
+                            for v in value:
+                                filter_terms.append(f"{key}:{v}")
+                        else:
+                            filter_terms.append(f"{key}:{value}")
+                    if filter_terms:
+                        keyword_query = f"({query}) AND ({' AND '.join(filter_terms)})"
+
+                tantivy_results = service.tantivy.search(
+                    query_str=keyword_query,
+                    limit=offset + top_k,
+                    offset=0,
+                )
+                results = []
+                for i, r in enumerate(tantivy_results):
+                    if i < offset:
+                        continue
+                    if len(results) >= top_k:
+                        break
+                    results.append({
+                        "doc_id": r.doc_id,
+                        "title": r.title,
+                        "file_path": r.file_path,
+                        "text": r.text if content != "metadata_only" else "",
+                        "score": round(r.score, 4),
+                        "source": "keyword",
+                    })
+
+                if content == "full_text" and results:
+                    results = _enrich_full_text(service, results)
+
+                return json.dumps(results)
+
+            elif mode == "semantic":
+                service = _ensure_search_service(collection, app_ctx)
+                if not service.qdrant:
+                    return json.dumps({"error": "Qdrant not available"})
+
+                query_embedding = service._generate_embedding([query])[0].tolist()
+                qdrant_results = service.qdrant.search(
+                    query_vector=query_embedding,
+                    limit=offset + top_k,
+                    offset=0,
+                    query_filter=filter,
+                )
+
+                text_lookup: Dict[str, str] = {}
+                if service.tantivy:
+                    doc_ids = list({
+                        r.payload.get("doc_id", "")
+                        for r in qdrant_results
+                        if r.payload.get("doc_id")
+                    })
+                    if doc_ids:
+                        tantivy_hits = service.tantivy.search(
+                            query_str=query,
+                            limit=len(doc_ids) * 100,
+                            doc_filter=doc_ids,
+                        )
+                        for hit in tantivy_hits:
+                            if hit.doc_id not in text_lookup:
+                                text_lookup[hit.doc_id] = hit.text
+
+                results = []
+                for i, r in enumerate(qdrant_results):
+                    if i < offset:
+                        continue
+                    if len(results) >= top_k:
+                        break
+                    doc_id = r.payload.get("doc_id", str(r.point_id))
+                    text = r.payload.get("text", "") or text_lookup.get(doc_id, "")
+                    results.append({
+                        "doc_id": doc_id,
+                        "title": r.payload.get("title", "Unknown"),
+                        "file_path": r.payload.get("file_path", ""),
+                        "text": text if content != "metadata_only" else "",
+                        "score": round(r.score, 4),
+                        "source": "semantic",
+                    })
+
+                if content == "full_text" and results:
+                    results = _enrich_full_text(service, results)
+
+                return json.dumps(results)
+
+            else:  # hybrid
+                service = _ensure_search_service(collection, app_ctx)
+                results = service.search(
+                    query=query, top_k=top_k, offset=offset,
+                    query_filter=filter,
+                )
+
+                output = []
+                for r in results:
+                    output.append({
+                        "doc_id": r.doc_id,
+                        "title": r.title,
+                        "file_path": r.file_path,
+                        "text": r.text if content != "metadata_only" else "",
+                        "score": round(r.final_score, 4),
+                        "source": r.source,
+                    })
+
+                if content == "full_text" and output:
+                    output = _enrich_full_text(service, output)
+
+                return json.dumps(output)
+
+        except Exception as e:
+            logger.exception("search failed")
+            return json.dumps({"error": str(e)})
+
+    # -----------------------------------------------------------------------
+    # get_document
+    # -----------------------------------------------------------------------
+    @app.tool()
+    def get_document(
+        doc_id: str,
+        collection: str = "umberto",
+        as_file: bool = False,
+        ctx: Context = None,
+    ) -> str:
+        """Get full text of a document by doc_id.
+
+        Reconstructs the full document from indexed chunks.
+        If as_file is true and the original file exists on disk,
+        reads and returns its complete contents.
+        """
+        try:
+            app_ctx = ctx.request_context.lifespan_context
+            service = _get_service(collection, app_ctx)
+
+            if not service.qdrant:
+                return json.dumps({"error": "Qdrant not available"})
+
+            chunks = service.qdrant.get_points_by_doc_id(doc_id)
+            if not chunks:
+                return json.dumps({"error": f"Document '{doc_id}' not found"})
+
+            def _sort_key(c):
+                meta = c.payload.get("metadata", {})
+                if isinstance(meta, dict):
+                    return meta.get("chunk_index", 0)
+                return 0
+
+            chunks.sort(key=_sort_key)
+            full_text = "\n\n".join(c.payload.get("text", "") for c in chunks)
+            file_path = chunks[0].payload.get("file_path", "")
+            title = chunks[0].payload.get("title", doc_id)
+
+            result = {
+                "doc_id": doc_id,
+                "file_path": file_path,
+                "title": title,
+                "chunks": len(chunks),
+                "text": full_text,
+            }
+
+            if as_file:
+                if file_path and os.path.isfile(file_path):
+                    try:
+                        result["file_contents"] = Path(file_path).read_text(encoding="utf-8")
+                        result["exists"] = True
+                    except UnicodeDecodeError:
+                        result["file_contents"] = Path(file_path).read_text(encoding="latin-1")
+                        result["exists"] = True
+                else:
+                    result["exists"] = False
+                    result["file_contents"] = ""
+
+            return json.dumps(result)
+
+        except Exception as e:
+            logger.exception("get_document failed")
+            return json.dumps({"error": str(e)})
+
+    # -----------------------------------------------------------------------
+    # get_file_path
+    # -----------------------------------------------------------------------
+    @app.tool()
+    def get_file_path(
+        doc_id: str,
+        collection: str = "umberto",
+        read_file: bool = False,
+        ctx: Context = None,
+    ) -> str:
+        """Get the original file path for a document.
+
+        If read_file is true and the file exists, reads and returns
+        its complete contents.
+        """
+        try:
+            app_ctx = ctx.request_context.lifespan_context
+            service = _get_service(collection, app_ctx)
+
+            if not service.qdrant:
+                return json.dumps({"error": "Qdrant not available"})
+
+            chunks = service.qdrant.get_points_by_doc_id(doc_id)
+            if not chunks:
+                return json.dumps({"error": f"Document '{doc_id}' not found"})
+
+            file_path = chunks[0].payload.get("file_path", "")
+            title = chunks[0].payload.get("title", doc_id)
+            exists = file_path and os.path.isfile(file_path)
+
+            result = {
+                "doc_id": doc_id,
+                "file_path": file_path,
+                "title": title,
+                "exists": exists,
+            }
+
+            if read_file and exists:
+                try:
+                    result["file_contents"] = Path(file_path).read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    result["file_contents"] = Path(file_path).read_text(encoding="latin-1")
+
+            return json.dumps(result)
+
+        except Exception as e:
+            logger.exception("get_file_path failed")
+            return json.dumps({"error": str(e)})
+
+    # -----------------------------------------------------------------------
+    # get_context
+    # -----------------------------------------------------------------------
+    @app.tool()
+    def get_context(
+        doc_id: str,
+        chunk_id: str,
+        collection: str = "umberto",
+        context_chunks: int = 2,
+        ctx: Context = None,
+    ) -> str:
+        """Get expanded context around a specific chunk.
+
+        Returns surrounding chunks from the same document for deeper
+        reading of a specific passage.
+        """
+        try:
+            app_ctx = ctx.request_context.lifespan_context
+            service = _get_service(collection, app_ctx)
+
+            if not service.qdrant:
+                return json.dumps({"error": "Qdrant not available"})
+
+            all_chunks = service.qdrant.get_points_by_doc_id(doc_id)
+            if not all_chunks:
+                return json.dumps({"error": f"Document '{doc_id}' not found"})
+
+            def _sort_key(c):
+                meta = c.payload.get("metadata", {})
+                if isinstance(meta, dict):
+                    return meta.get("chunk_index", 0)
+                return 0
+
+            all_chunks.sort(key=_sort_key)
+
+            target_idx = 0
+            for i, c in enumerate(all_chunks):
+                if c.payload.get("chunk_id", "") == chunk_id:
+                    target_idx = i
+                    break
+
+            start = max(0, target_idx - context_chunks)
+            end = min(len(all_chunks), target_idx + context_chunks + 1)
+            window = all_chunks[start:end]
+
+            chunks_out = []
+            for c in window:
+                chunks_out.append({
+                    "chunk_id": c.payload.get("chunk_id", ""),
+                    "text": c.payload.get("text", ""),
+                    "chunk_index": c.payload.get("metadata", {}).get("chunk_index", 0)
+                    if isinstance(c.payload.get("metadata"), dict) else 0,
+                })
+
+            title = all_chunks[0].payload.get("title", doc_id) if all_chunks else doc_id
+
+            return json.dumps({
+                "doc_id": doc_id,
+                "title": title,
+                "target_chunk_id": chunk_id,
+                "chunks": chunks_out,
+            })
+
+        except Exception as e:
+            logger.exception("get_context failed")
+            return json.dumps({"error": str(e)})
+
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def _enrich_full_text(service, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Replace snippet text with full reconstructed document text."""
+    seen = {}
+    for r in results:
+        doc_id = r["doc_id"]
+        if doc_id not in seen:
+            seen[doc_id] = r
+
+    full_texts: Dict[str, str] = {}
+    for doc_id in seen:
+        try:
+            chunks = service.qdrant.get_points_by_doc_id(doc_id)
+            if chunks:
+                def _sort_key(c):
+                    meta = c.payload.get("metadata", {})
+                    return meta.get("chunk_index", 0) if isinstance(meta, dict) else 0
+                chunks.sort(key=_sort_key)
+                full_texts[doc_id] = "\n\n".join(c.payload.get("text", "") for c in chunks)
+        except Exception:
+            pass
+
+    for r in results:
+        doc_id = r["doc_id"]
+        if doc_id in full_texts:
+            r["text"] = full_texts[doc_id]
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# Entry points
+# ---------------------------------------------------------------------------
+
+def main():
+    """Stdio transport entry point."""
+    app = create_app()
+    app.run(transport="stdio")
+
+
+def main_http():
+    """HTTP transport entry point."""
+    import argparse
+    parser = argparse.ArgumentParser(description="Umberto MCP Server (HTTP)")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--host", type=str, default="127.0.0.1")
+    args = parser.parse_args()
+
+    app = create_app()
+    app.settings.host = args.host
+    app.settings.port = args.port
+    app.run(transport="streamable-http")
+
+
+if __name__ == "__main__":
+    main()
