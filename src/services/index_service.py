@@ -1339,32 +1339,14 @@ class UnifiedIndexService:
             except:
                 pass
 
-        # Get exact unique document count by scrolling Qdrant
-        # Same approach as list_indexed_documents()
+        # Get unique document count from metadata sidecar (fast)
         try:
-            unique_doc_ids = {}
-            offset = None
-            while True:
-                result = self.qdrant.client.scroll(
-                    collection_name=self.config.collection_name,
-                    limit=10000,
-                    offset=offset,
-                    with_payload=True,
-                    with_vectors=False
-                )
-                points = result[0]
-                offset = result[1] if len(result) > 1 else None
-
-                for p in points:
-                    payload = p.payload or {}
-                    doc_id = payload.get("doc_id", "")
-                    if doc_id and doc_id not in unique_doc_ids:
-                        unique_doc_ids[doc_id] = payload.get("file_path", "")
-
-                if offset is None:
-                    break
-
-            self._stats.unique_documents = len(unique_doc_ids)
+            indexed_files = self._get_indexed_files()
+            if indexed_files:
+                self._stats.unique_documents = len(indexed_files)
+            elif self._stats.qdrant_points > 0:
+                # No sidecar — estimate from Qdrant points
+                self._stats.unique_documents = max(1, self._stats.qdrant_points // 50)
         except Exception as e:
             logger.debug(f"Could not get unique doc count: {e}")
             if self._stats.qdrant_points > 0:

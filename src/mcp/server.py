@@ -28,6 +28,46 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
+# WSL2 path translation
+# ---------------------------------------------------------------------------
+
+def _is_wsl() -> bool:
+    """Detect if running under Windows Subsystem for Linux."""
+    if os.name != "posix":
+        return False
+    try:
+        with open("/proc/version", "r") as f:
+            return "microsoft" in f.read().lower()
+    except OSError:
+        return False
+
+
+def _win_to_wsl(path: str) -> str:
+    """Translate a Windows path to WSL2 format.
+
+    'D:\\papers\\doc.pdf' -> '/mnt/d/papers/doc.pdf'
+    'C:/Users/foo/bar'   -> '/mnt/c/Users/foo/bar'
+    """
+    p = path.replace("\\", "/")
+    if len(p) >= 2 and p[1] == ":":
+        drive = p[0].lower()
+        rest = p[2:]
+        return f"/mnt/{drive}{rest}"
+    return path
+
+
+def _resolve_file_path(file_path: str) -> str:
+    """Resolve a file path, translating Windows paths to WSL2 if needed."""
+    if os.path.isfile(file_path):
+        return file_path
+    if _is_wsl():
+        translated = _win_to_wsl(file_path)
+        if os.path.isfile(translated):
+            return translated
+    return file_path
+
+
+# ---------------------------------------------------------------------------
 # Lifespan context
 # ---------------------------------------------------------------------------
 
@@ -395,12 +435,13 @@ def create_app() -> FastMCP:
             }
 
             if as_file:
-                if file_path and os.path.isfile(file_path):
+                resolved = _resolve_file_path(file_path) if file_path else ""
+                if resolved and os.path.isfile(resolved):
                     try:
-                        result["file_contents"] = Path(file_path).read_text(encoding="utf-8")
+                        result["file_contents"] = Path(resolved).read_text(encoding="utf-8")
                         result["exists"] = True
                     except UnicodeDecodeError:
-                        result["file_contents"] = Path(file_path).read_text(encoding="latin-1")
+                        result["file_contents"] = Path(resolved).read_text(encoding="latin-1")
                         result["exists"] = True
                 else:
                     result["exists"] = False
@@ -440,7 +481,8 @@ def create_app() -> FastMCP:
 
             file_path = chunks[0].payload.get("file_path", "")
             title = chunks[0].payload.get("title", doc_id)
-            exists = file_path and os.path.isfile(file_path)
+            resolved = _resolve_file_path(file_path) if file_path else ""
+            exists = resolved and os.path.isfile(resolved)
 
             result = {
                 "doc_id": doc_id,
@@ -451,9 +493,9 @@ def create_app() -> FastMCP:
 
             if read_file and exists:
                 try:
-                    result["file_contents"] = Path(file_path).read_text(encoding="utf-8")
+                    result["file_contents"] = Path(resolved).read_text(encoding="utf-8")
                 except UnicodeDecodeError:
-                    result["file_contents"] = Path(file_path).read_text(encoding="latin-1")
+                    result["file_contents"] = Path(resolved).read_text(encoding="latin-1")
 
             return json.dumps(result)
 

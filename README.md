@@ -230,7 +230,26 @@ Add to `claude_desktop_config.json`:
     "umberto": {
       "command": "python",
       "args": ["-m", "src.mcp.server"],
-      "cwd": "D:\\git\\umberto"
+      "cwd": "/path/to/umberto"
+    }
+  }
+}
+```
+
+### WSL2 Agent on Windows Host
+
+If the calling agent runs in WSL2 but Umberto runs on the Windows host, set `UMBERTO_DATA_DIR` to the WSL2-translated path of your data directory. The MCP server auto-detects WSL2 and translates Windows file paths transparently, so `as_file`/`read_file` work out of the box.
+
+```json
+{
+  "mcpServers": {
+    "umberto": {
+      "command": "python",
+      "args": ["-m", "src.mcp.server"],
+      "cwd": "/mnt/<drive>/path/to/umberto",
+      "env": {
+        "UMBERTO_DATA_DIR": "/mnt/<drive>/path/to/your/umberto-data"
+      }
     }
   }
 }
