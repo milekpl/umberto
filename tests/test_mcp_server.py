@@ -5,7 +5,10 @@ These tests use the MCP SDK's in-memory transport to test the full
 request/response cycle through the MCP protocol — no mocking.
 
 Requires:
-  - Docker Qdrant running on localhost:6333
+  - A Qdrant reachable at QDRANT_URL (env) — by default
+    http://127.0.0.1:6333. For a fast, isolated run use the compose test
+    profile: `docker compose --profile test up -d qdrant-test` and then
+    `QDRANT_URL=http://127.0.0.1:16333 UMBERTO_E2E=1 pytest tests/ -m e2e`
   - Set UMBERTO_E2E=1 to run
 
 Each test creates a unique collection, indexes small .txt files,
@@ -93,8 +96,9 @@ def _get_doc_id(collection: str, title_substring: str = "doc_0") -> str:
     """Find a doc_id by title substring from Qdrant."""
     from qdrant_client import QdrantClient
     from qdrant_client.models import Filter, FieldCondition, MatchValue
+    from src.config import QDRANT_URL
 
-    client = QdrantClient(url="http://localhost:6333")
+    client = QdrantClient(url=QDRANT_URL)
     # Scroll to find a point with matching title
     offset = None
     while True:
@@ -145,7 +149,8 @@ def indexed_collection(tmp_path):
     # Cleanup: drop the Qdrant collection
     try:
         from qdrant_client import QdrantClient
-        client = QdrantClient(url="http://localhost:6333")
+        from src.config import QDRANT_URL
+        client = QdrantClient(url=QDRANT_URL)
         client.delete_collection(collection)
     except Exception:
         pass

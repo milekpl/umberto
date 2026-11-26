@@ -35,7 +35,7 @@ class QdrantConfig:
     path: Optional[str] = None  # Local storage path
 
     # Remote mode (Docker/Cloud)
-    url: str = "http://localhost:6333"
+    url: str = "http://127.0.0.1:6333"  # 127.0.0.1, not localhost (see src/config.py)
     api_key: str = ""  # For Qdrant Cloud
 
     # Connection settings
@@ -207,7 +207,7 @@ class QdrantManager:
                     raise RuntimeError(
                         "Qdrant connection_mode is 'docker' or 'cloud' but no URL "
                         "is configured. Set QdrantConfig.url (e.g. "
-                        "http://localhost:6333) or use connection_mode='local' "
+                        "http://127.0.0.1:6333) or use connection_mode='local' "
                         "with a storage path."
                     )
                 # Force REST API to avoid gRPC version issues
@@ -747,7 +747,7 @@ class LocalQdrantManager(QdrantManager):
         collection_name: str = "umberto",
         vector_size: int = 384,
         connection_mode: str = "local",
-        server_url: str = "http://localhost:6333",
+        server_url: str = "http://127.0.0.1:6333",
         api_key: str = "",
     ):
         # For local mode, ensure data directory exists

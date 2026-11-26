@@ -12,7 +12,7 @@ from src.services.qdrant_manager import QdrantConfig, QdrantManager
 
 
 def _mgr_with_fake_client(client):
-    mgr = QdrantManager(QdrantConfig(connection_mode="docker", url="http://localhost:6333"))
+    mgr = QdrantManager(QdrantConfig(connection_mode="docker", url="http://127.0.0.1:6333"))
     mgr._client = client
     mgr._collection_initialized = True
     return mgr
@@ -122,8 +122,8 @@ class TestSharedRemoteClient:
         monkeypatch.setattr(qc_module, "QdrantClient", FakeClient)
         monkeypatch.setattr(qm, "_SHARED_REMOTE_CLIENTS", {})
 
-        c1 = QdrantManager(QdrantConfig(connection_mode="docker", url="http://localhost:6333")).client
-        c2 = QdrantManager(QdrantConfig(connection_mode="docker", url="http://localhost:6333")).client
+        c1 = QdrantManager(QdrantConfig(connection_mode="docker", url="http://127.0.0.1:6333")).client
+        c2 = QdrantManager(QdrantConfig(connection_mode="docker", url="http://127.0.0.1:6333")).client
 
         assert c1 is c2
         assert len(instances) == 1
@@ -140,7 +140,7 @@ class TestSharedRemoteClient:
         monkeypatch.setattr(qc_module, "QdrantClient", FakeClient)
         monkeypatch.setattr(qm, "_SHARED_REMOTE_CLIENTS", {})
 
-        c1 = QdrantManager(QdrantConfig(connection_mode="docker", url="http://localhost:6333")).client
+        c1 = QdrantManager(QdrantConfig(connection_mode="docker", url="http://127.0.0.1:6333")).client
         c2 = QdrantManager(QdrantConfig(connection_mode="docker", url="http://localhost:6334")).client
 
         assert c1 is not c2

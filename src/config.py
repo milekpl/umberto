@@ -69,7 +69,10 @@ APP_DATA_DIR: Path = _resolve_data_dir()
 #   2. settings.json "qdrant_url"
 #   3. localhost default
 # ---------------------------------------------------------------------------
-_DEFAULT_QDRANT_URL = "http://localhost:6333"
+# 127.0.0.1 (not "localhost"): on Windows + Docker Desktop, "localhost"
+# resolves to ::1 first and the IPv6 path to the published port can stall
+# for 10s+ or indefinitely; the IPv4 loopback is always instant.
+_DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 
 QDRANT_URL: str = (
     os.environ.get("QDRANT_URL")

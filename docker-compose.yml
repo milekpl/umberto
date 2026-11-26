@@ -11,6 +11,7 @@
 #   docker compose logs -f        # follow logs
 #   docker compose down           # stop (data is preserved in volumes)
 #   docker compose down -v        # stop AND delete all data
+#   docker compose --profile test up -d qdrant-test   # ephemeral test Qdrant (port 16333)
 #
 # Source folder mounts:
 #   Add bind mounts under the worker and ui services so the app can index
@@ -114,6 +115,27 @@ services:
     depends_on:
       qdrant:
         condition: service_healthy
+
+  # Dedicated throwaway Qdrant for the e2e test suite (UMBERTO_E2E=1).
+  # Ephemeral: no volume, data dies with the container. Started via:
+  #   docker compose --profile test up -d qdrant-test
+  # Then run tests against it:
+  #   QDRANT_URL=http://127.0.0.1:16333 UMBERTO_E2E=1 pytest tests/ -m e2e
+  # This keeps the suite off the production collection (whose optimization
+  # cycles block collection-scoped REST calls for 10-21s each).
+  qdrant-test:
+    image: qdrant/qdrant:v1.16.3
+    container_name: umberto-qdrant-test
+    profiles: ["test"]
+    ports:
+      - "127.0.0.1:16333:6333"
+    environment:
+      QDRANT__SERVICE__HTTP_PORT: "6333"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:6333/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 volumes:
   qdrant_storage:

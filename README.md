@@ -333,7 +333,7 @@ Resolution order:
 Resolution order:
 1. `QDRANT_URL` env var
 2. `settings.json` "qdrant_url" key
-3. `http://localhost:6333` (default)
+3. `http://127.0.0.1:6333` (default)
 
 ### Settings File
 OS config dir (roaming on Windows): `%APPDATA%/Umberto/settings.json`
@@ -341,7 +341,7 @@ OS config dir (roaming on Windows): `%APPDATA%/Umberto/settings.json`
 ```json
 {
   "data_dir": "D:\\custom\\umberto",
-  "qdrant_url": "http://localhost:6333"
+  "qdrant_url": "http://127.0.0.1:6333"
 }
 ```
 
@@ -388,7 +388,9 @@ $APP_DATA_DIR/
 # All tests (unit + integration)
 pytest tests/ -v
 
-# E2E tests (requires Docker Qdrant on localhost:6333)
+# E2E tests (requires Docker Qdrant — use the test profile for isolation):
+#   docker compose --profile test up -d qdrant-test
+#   QDRANT_URL=http://127.0.0.1:16333 UMBERTO_E2E=1 pytest tests/ -m e2e
 UMBERTO_E2E=1 pytest tests/ -v
 
 # MCP server E2E tests only
@@ -419,7 +421,7 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 docker ps | findstr qdrant
 
 # Check if Qdrant is listening on port 6333
-curl http://localhost:6333/health
+curl http://127.0.0.1:6333/health
 ```
 
 ### Out of Memory
