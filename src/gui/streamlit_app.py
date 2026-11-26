@@ -299,6 +299,23 @@ def _file_exists(path: str) -> bool:
     return os.path.exists(path)
 
 
+def _extract_preview(file_path: str, max_chars: int = 5000) -> str:
+    """Extract text from *file_path* for the preview pane.
+
+    Returns the extracted text (truncated to *max_chars*), or "" when the
+    file format is unsupported or extraction failed.
+    """
+    try:
+        from src.services.document_extractor import DocumentExtractor
+
+        result = DocumentExtractor().extract(file_path)
+        if result is not None and getattr(result, "success", False):
+            return (result.text or "")[:max_chars]
+    except Exception:
+        pass
+    return ""
+
+
 # Results per page — each page fetches exactly this many from the backend
 _PAGE_SIZE = 10
 
