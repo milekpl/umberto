@@ -81,6 +81,61 @@ class SearchResult:
         return self.payload.get("text", "")
 
 
+def build_qdrant_filter(query_filter: Optional[Dict[str, Any]] = None):
+    """Build a Qdrant Filter from a plain dict (CODE_REVIEW.md 2.6, plan R6).
+
+    - scalar string            -> MatchText (text match)
+    - int / float / bool       -> MatchValue (exact)
+    - list                     -> MatchAny (OR-join); nested lists flattened
+    - publication_year/month   -> Range equality (coerced to int)
+    - empty / None / all-None  -> None
+    """
+    from qdrant_client.models import (
+        Filter, FieldCondition, MatchAny, MatchText, MatchValue, Range,
+    )
+
+    if not query_filter:
+        return None
+
+    conditions = []
+    for key, value in query_filter.items():
+        if value is None:
+            continue
+        if key in ("publication_year", "publication_month"):
+            try:
+                number = int(value)
+            except (TypeError, ValueError):
+                continue
+            conditions.append(
+                FieldCondition(key=key, range=Range(gte=number, lte=number))
+            )
+        elif isinstance(value, list):
+            flat = []
+            for v in value:
+                if isinstance(v, (list, tuple, set)):
+                    flat.extend(x for x in v if x is not None)
+                elif v is not None:
+                    flat.append(v)
+            if flat:
+                conditions.append(
+                    FieldCondition(key=key, match=MatchAny(any=flat))
+                )
+        elif isinstance(value, bool):
+            conditions.append(
+                FieldCondition(key=key, match=MatchValue(value=value))
+            )
+        elif isinstance(value, str):
+            conditions.append(
+                FieldCondition(key=key, match=MatchText(text=value))
+            )
+        else:
+            conditions.append(
+                FieldCondition(key=key, match=MatchValue(value=value))
+            )
+
+    return Filter(must=conditions) if conditions else None
+
+
 class QdrantManager:
     """
     Manages persistent vector storage using Qdrant.
@@ -171,7 +226,6 @@ class QdrantManager:
             collection_name = self.config.collection_name
 
             # Check if collection exists
-            import traceback
             try:
                 info = self.client.get_collection(collection_name)
                 # Collection exists
@@ -182,6 +236,7 @@ class QdrantManager:
                     logger.info(f"Collection already exists: {collection_name}")
                     self._collection_initialized = True
                     self._point_counter = info.points_count
+                    self._ensure_payload_indexes(collection_name)
                     return False
             except Exception as e:
                 # Collection doesn't exist, will create it
@@ -202,12 +257,51 @@ class QdrantManager:
 
             self._collection_initialized = True
             self._point_counter = 0
+            self._ensure_payload_indexes(collection_name)
             logger.info(f"Collection created: {collection_name}")
             return True
 
         except Exception as e:
             logger.error(f"Failed to initialize collection: {e}")
             raise
+
+    # Payload fields that filters are expected to use (CODE_REVIEW.md 2.6).
+    _FILTER_INDEX_FIELDS = {
+        "uuid": "keyword",
+        "doc_id": "keyword",
+        "chunk_id": "keyword",
+        "file_path": "keyword",
+        "doi": "keyword",
+        "journal": "keyword",
+        "journal_abbrev": "keyword",
+        "authors": "keyword",
+        "keywords": "keyword",
+        "publication_year": "integer",
+    }
+
+    def _ensure_payload_indexes(self, collection_name: str) -> None:
+        """Create payload indexes for filter fields (best-effort, idempotent).
+
+        Unfiltered payload scans are O(points); these indexes keep
+        filtered search fast on large collections. Failures are logged,
+        not raised — indexing must not block collection setup.
+        """
+        from qdrant_client.models import PayloadSchemaType
+
+        type_map = {
+            "keyword": PayloadSchemaType.KEYWORD,
+            "integer": PayloadSchemaType.INTEGER,
+        }
+        for field_name, kind in self._FILTER_INDEX_FIELDS.items():
+            try:
+                self.client.create_payload_index(
+                    collection_name=collection_name,
+                    field_name=field_name,
+                    field_schema=type_map[kind],
+                )
+            except Exception as e:
+                # Already exists or field absent — either is fine.
+                logger.debug(f"Payload index for {field_name!r} not (re)created: {e}")
 
     def _next_point_id(self) -> str:
         """Generate unique point ID using UUID."""
@@ -305,40 +399,8 @@ class QdrantManager:
                 "Collection not initialized. Call initialize_collection() first."
             )
 
-        # Build filter if provided
-        qdrant_filter = None
-        if query_filter:
-            conditions = []
-            for key, value in query_filter.items():
-                if key == "publication_year" and value is not None:
-                    conditions.append(
-                        FieldCondition(key=key, range=Range(gte=value, lte=value))
-                    )
-                elif key == "publication_month" and value is not None:
-                    conditions.append(
-                        FieldCondition(key=key, range=Range(gte=value, lte=value))
-                    )
-                elif isinstance(value, list):
-                    # Match ANY item (Qdrant handles list payload fields natively
-                    # with MatchValue — match succeeds if any element matches).
-                    if value:
-                        conditions.append(
-                            FieldCondition(key=key, match=MatchValue(value=value[0]))
-                        )
-                elif isinstance(value, bool):
-                    conditions.append(
-                        FieldCondition(key=key, match=MatchValue(value=value))
-                    )
-                elif isinstance(value, str):
-                    conditions.append(
-                        FieldCondition(key=key, match=MatchText(text=value))
-                    )
-                else:
-                    conditions.append(
-                        FieldCondition(key=key, match=MatchValue(value=value))
-                    )
-            if conditions:
-                qdrant_filter = Filter(must=conditions)
+        # Build filter if provided (R6: list values OR-joined via MatchAny)
+        qdrant_filter = build_qdrant_filter(query_filter)
 
         # Execute search
         results = self.client.query_points(
