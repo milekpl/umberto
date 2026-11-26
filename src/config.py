@@ -89,6 +89,19 @@ def save_qdrant_url(url: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Qdrant API key — resolution order:
+#   1. QDRANT_API_KEY env var  (Docker Compose sets this)
+#   2. settings.json "qdrant_api_key"
+#   3. empty string (no auth)
+# ---------------------------------------------------------------------------
+QDRANT_API_KEY: str = (
+    os.environ.get("QDRANT_API_KEY")
+    or _read_settings().get("qdrant_api_key")
+    or ""
+)
+
+
+# ---------------------------------------------------------------------------
 # First-run sentinel
 # ---------------------------------------------------------------------------
 CONFIGURED_SENTINEL: Path = APP_DATA_DIR / ".configured"

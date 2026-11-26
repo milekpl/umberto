@@ -1,9 +1,10 @@
 # Umberto — Docker Compose for server / NAS installs
 #
-# Starts three services:
+# Starts four services:
 #   qdrant    — vector database
 #   worker    — background indexing worker
 #   ui        — Streamlit web interface  ->  http://localhost:8501
+#   mcp       — MCP server (streamable HTTP)  ->  http://localhost:8765
 #
 # Quick start:
 #   docker compose up -d          # start all services in background
@@ -21,6 +22,14 @@
 #
 # Data directory override (.env file):
 #   UMBERTO_DATA_DIR=/mnt/nas/umberto   # overrides the default /data mount
+#
+# Optional Qdrant auth (.env file):
+#   QDRANT_API_KEY=change-me            # enables Qdrant API-key auth;
+#                                       # leave unset for no auth (default)
+#
+# Ports are bound to 127.0.0.1 on the host by default. To expose the UI or
+# Qdrant on your LAN, change e.g. "127.0.0.1:8501:8501" to "8501:8501"
+# (and set QDRANT_API_KEY when exposing Qdrant).
 
 services:
 
@@ -29,13 +38,14 @@ services:
     container_name: umberto-qdrant
     restart: unless-stopped
     ports:
-      - "6333:6333"   # REST API
-      - "6334:6334"   # gRPC API
+      - "127.0.0.1:6333:6333"   # REST API (host loopback; widen for LAN)
+      - "127.0.0.1:6334:6334"   # gRPC API
     volumes:
       - qdrant_storage:/qdrant/storage
     environment:
       QDRANT__SERVICE__HTTP_PORT: "6333"
       QDRANT__SERVICE__API_GRPC_PORT: "6334"
+      QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:6333/healthz || exit 1"]
       interval: 10s
@@ -54,6 +64,7 @@ services:
     environment:
       UMBERTO_DATA_DIR: /data
       QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
     volumes:
       - umberto_data:/data
       # Add source folder mounts here (read-only):
@@ -74,12 +85,32 @@ services:
     environment:
       UMBERTO_DATA_DIR: /data
       QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
     ports:
-      - "8501:8501"
+      - "127.0.0.1:8501:8501"
     volumes:
       - umberto_data:/data
       # Mirror source folder mounts from worker so previews work:
       # - /home/user/Documents:/sources/Documents:ro
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+  mcp:
+    image: umberto:latest
+    container_name: umberto-mcp
+    restart: unless-stopped
+    # HTTP (streamable) transport on 127.0.0.1:8765. For stdio-based MCP
+    # clients, run `python -m src.mcp.server` inside the same image instead.
+    command: python -m src.mcp.server --http --host 0.0.0.0 --port 8765
+    environment:
+      UMBERTO_DATA_DIR: /data
+      QDRANT_URL: http://qdrant:6333
+      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - umberto_data:/data
     depends_on:
       qdrant:
         condition: service_healthy

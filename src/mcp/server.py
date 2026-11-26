@@ -642,7 +642,9 @@ def main_http():
     parser = argparse.ArgumentParser(description="Umberto MCP Server (HTTP)")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--host", type=str, default="127.0.0.1")
-    args = parser.parse_args()
+    # parse_known_args: the --http dispatch flag in __main__ is not a
+    # parameter of this parser.
+    args, _ = parser.parse_known_args()
 
     app = create_app()
     app.settings.host = args.host
@@ -651,4 +653,9 @@ def main_http():
 
 
 if __name__ == "__main__":
-    main()
+    import sys as _sys
+
+    if "--http" in _sys.argv:
+        main_http()
+    else:
+        main()

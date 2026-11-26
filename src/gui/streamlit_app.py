@@ -337,7 +337,7 @@ def _get_lightweight_qdrant_client():
 
     import src.config as app_config
 
-    return QdrantClient(url=app_config.QDRANT_URL)
+    return QdrantClient(url=app_config.QDRANT_URL, api_key=app_config.QDRANT_API_KEY or None)
 
 
 def _qdrant_point_count(collection_name: str) -> int:

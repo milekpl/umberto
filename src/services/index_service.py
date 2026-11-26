@@ -142,6 +142,12 @@ class IndexConfig:
         # 3. Keep whoosh_path in sync for any legacy readers.
         self.whoosh_path = self.tantivy_path
 
+        # 4. R25: pick up Qdrant auth from the environment (Docker Compose
+        #    sets QDRANT_API_KEY when auth is enabled). An explicitly set
+        #    key always wins.
+        if not self.qdrant_api_key:
+            self.qdrant_api_key = os.environ.get("QDRANT_API_KEY", "")
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary for JSON serialization."""
         return {
