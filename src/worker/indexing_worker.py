@@ -24,6 +24,7 @@ import uuid
 import signal
 import logging
 import threading
+import contextlib
 from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, asdict
 from pathlib import Path
@@ -120,9 +121,17 @@ class JobQueue:
         self._ensure_file()
 
     def _ensure_file(self) -> None:
-        if not self._path.exists():
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            self._atomic_write({"version": 1, "jobs": []})
+        # R12: the missing-file decision and the create must happen INSIDE
+        # the lock — an unlocked exists() check followed by a locked write
+        # can clobber a file created in between (e.g. by the client).
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = str(self._path.with_suffix(".lock"))
+        with file_lock(lock_path):
+            if not self._path.exists():
+                tmp = self._path.parent / (self._path.name + ".tmp")
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump({"version": 1, "jobs": []}, f, indent=2, ensure_ascii=False)
+                os.replace(tmp, self._path)
 
     def _read(self) -> dict:
         # Cache the parsed file and only re-read when its mtime has changed.
@@ -147,28 +156,48 @@ class JobQueue:
             return {"version": 1, "jobs": []}
 
     def _atomic_write(self, data: dict) -> None:
-        """Write to a temp file then rename — atomic on all platforms."""
+        """Atomic write of *data* (caller must NOT rely on this being
+        paired with a prior locked read — use _mutate for RMW)."""
         self._cache = None  # Invalidate any cached read
         lock_path = str(self._path.with_suffix(".lock"))
-        tmp = self._path.with_suffix(".tmp")
+        tmp = self._path.parent / (self._path.name + ".tmp")
         with file_lock(lock_path):
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, ensure_ascii=False)
             # os.replace is atomic on POSIX; on Windows it replaces atomically since Python 3.3+
             os.replace(tmp, self._path)
 
+    @contextlib.contextmanager
+    def _mutate(self):
+        """R12: read + (caller mutation) + write inside ONE file-lock
+        acquisition. The file is shared with the client process, so the
+        whole read-modify-write must be one critical section — separate
+        lock sections per step let a concurrent client submit land in the
+        gap and get clobbered by the stale write."""
+        lock_path = str(self._path.with_suffix(".lock"))
+        tmp = self._path.parent / (self._path.name + ".tmp")
+        with file_lock(lock_path):
+            try:
+                with open(self._path, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except (FileNotFoundError, json.JSONDecodeError, OSError):
+                data = {"version": 1, "jobs": []}
+            yield data
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, self._path)
+        self._cache = None  # Invalidate any cached read
+
     def enqueue(self, job: IndexingJob) -> None:
         with self._lock:
-            data = self._read()
-            data["jobs"].append(job.to_dict())
-            self._atomic_write(data)
+            with self._mutate() as data:
+                data["jobs"].append(job.to_dict())
 
     def prepend_job(self, job: IndexingJob) -> None:
         """Insert job at front of queue (auto-resume on startup)."""
         with self._lock:
-            data = self._read()
-            data["jobs"].insert(0, job.to_dict())
-            self._atomic_write(data)
+            with self._mutate() as data:
+                data["jobs"].insert(0, job.to_dict())
 
     def peek_next_pending(self) -> Optional[IndexingJob]:
         data = self._read()
@@ -179,23 +208,21 @@ class JobQueue:
 
     def mark_running(self, job_id: str) -> None:
         with self._lock:
-            data = self._read()
-            for j in data["jobs"]:
-                if j["job_id"] == job_id:
-                    j["status"] = "running"
-                    break
-            self._atomic_write(data)
+            with self._mutate() as data:
+                for j in data["jobs"]:
+                    if j["job_id"] == job_id:
+                        j["status"] = "running"
+                        break
 
     def mark_done(self, job_id: str, status: str) -> None:
         with self._lock:
-            data = self._read()
-            now = _now_iso()
-            for j in data["jobs"]:
-                if j["job_id"] == job_id:
-                    j["status"] = status
-                    j["completed_at"] = now
-                    break
-            self._atomic_write(data)
+            with self._mutate() as data:
+                now = _now_iso()
+                for j in data["jobs"]:
+                    if j["job_id"] == job_id:
+                        j["status"] = status
+                        j["completed_at"] = now
+                        break
 
     def is_cancelled(self, job_id: str) -> bool:
         """Check whether a job has been marked cancelled (by the client)."""
@@ -208,13 +235,12 @@ class JobQueue:
     def cancel_job(self, job_id: str) -> bool:
         """Mark a pending or running job as cancelled. Returns True if found."""
         with self._lock:
-            data = self._read()
-            for j in data["jobs"]:
-                if j["job_id"] == job_id and j["status"] in ("pending", "running"):
-                    j["status"] = "cancelled"
-                    j["completed_at"] = _now_iso()
-                    self._atomic_write(data)
-                    return True
+            with self._mutate() as data:
+                for j in data["jobs"]:
+                    if j["job_id"] == job_id and j["status"] in ("pending", "running"):
+                        j["status"] = "cancelled"
+                        j["completed_at"] = _now_iso()
+                        return True
         return False
 
     def get_running_job_id(self) -> Optional[str]:
@@ -228,22 +254,21 @@ class JobQueue:
     def prune_old_jobs(self, retention_hours: int = 24) -> None:
         """Remove completed/failed/cancelled jobs older than retention_hours."""
         with self._lock:
-            data = self._read()
-            cutoff = datetime.now(timezone.utc) - timedelta(hours=retention_hours)
-            surviving = []
-            for j in data["jobs"]:
-                if j["status"] in ("completed", "failed", "cancelled") and j.get("completed_at"):
-                    try:
-                        completed = datetime.fromisoformat(j["completed_at"])
-                        if completed.tzinfo is None:
-                            completed = completed.replace(tzinfo=timezone.utc)
-                        if completed < cutoff:
-                            continue
-                    except ValueError:
-                        pass
-                surviving.append(j)
-            data["jobs"] = surviving
-            self._atomic_write(data)
+            with self._mutate() as data:
+                cutoff = datetime.now(timezone.utc) - timedelta(hours=retention_hours)
+                surviving = []
+                for j in data["jobs"]:
+                    if j["status"] in ("completed", "failed", "cancelled") and j.get("completed_at"):
+                        try:
+                            completed = datetime.fromisoformat(j["completed_at"])
+                            if completed.tzinfo is None:
+                                completed = completed.replace(tzinfo=timezone.utc)
+                            if completed < cutoff:
+                                continue
+                        except ValueError:
+                            pass
+                    surviving.append(j)
+                data["jobs"] = surviving
 
 
 # ---------------------------------------------------------------------------
@@ -286,23 +311,74 @@ class StatusWriter:
 # ---------------------------------------------------------------------------
 
 class PidLock:
+    """Single-instance guard backed by a PID file.
+
+    R12: acquisition uses O_CREAT|O_EXCL so the create-then-check sequence
+    is atomic — the old exists()→check→write_text() flow had a TOCTOU gap
+    (two workers could both pass the check and overwrite each other), and
+    a corrupt/empty lock file was silently overwritten even when a live
+    holder might exist.
+    """
+
     def __init__(self, lock_file: Path):
         self._path = lock_file
 
-    def acquire(self) -> bool:
-        """Write own PID. Returns False if another live process holds the lock."""
-        if self._path.exists():
-            try:
-                pid = int(self._path.read_text().strip())
-                if pid != os.getpid() and _pid_is_alive(pid):
-                    return False
-            except ValueError:
-                pass
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._path.write_text(str(os.getpid()))
+    def _try_exclusive(self) -> bool:
+        """Atomically create the lock file and write our PID.
+        Returns True on success, False if the file already exists."""
+        try:
+            fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            return False
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
         return True
 
+    def acquire(self) -> bool:
+        """Write own PID. Returns False if another live process holds the lock."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(2):  # one retry after reclaiming a stale/empty lock
+            if self._try_exclusive():
+                return True
+            # File exists — inspect the holder.
+            try:
+                content = self._path.read_text(encoding="utf-8").strip()
+            except OSError:
+                content = ""
+            if not content:
+                # Empty placeholder: a previous holder crashed between
+                # O_EXCL create and the pid write. Safe to reclaim.
+                logger.warning("PidLock %s is empty (previous crash mid-write); reclaiming.", self._path)
+                self._path.unlink(missing_ok=True)
+                continue
+            try:
+                pid = int(content)
+            except ValueError:
+                logger.warning("PidLock %s is corrupt (%r); reclaiming.", self._path, content)
+                self._path.unlink(missing_ok=True)
+                continue
+            if pid == os.getpid():
+                # Same process (e.g. re-acquire after release) — refresh.
+                try:
+                    self._path.write_text(str(os.getpid()), encoding="utf-8")
+                except OSError:
+                    pass
+                return True
+            if _pid_is_alive(pid):
+                return False
+            # Stale — holder is dead; reclaim and retry the exclusive create.
+            logger.info("PidLock %s held by dead PID %d; reclaiming.", self._path, pid)
+            self._path.unlink(missing_ok=True)
+        return False
+
     def release(self) -> None:
+        """Remove the lock file if it is still ours."""
+        try:
+            content = self._path.read_text(encoding="utf-8").strip()
+            if content and int(content) != os.getpid():
+                return  # not ours — never unlink a live holder's lock
+        except (OSError, ValueError):
+            pass
         try:
             self._path.unlink(missing_ok=True)
         except OSError:
