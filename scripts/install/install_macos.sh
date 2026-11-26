@@ -129,8 +129,8 @@ if ! docker ps --filter "name=^umberto-qdrant$" --format '{{.Names}}' | grep -q 
     fi
 fi
 
-echo "  Pulling qdrant/qdrant..."
-docker pull qdrant/qdrant
+echo "  Pulling qdrant/qdrant:v1.16.3..."
+docker pull qdrant/qdrant:v1.16.3
 
 if docker ps -a --filter "name=^umberto-qdrant$" --format '{{.Names}}' | grep -q '^umberto-qdrant$'; then
     if docker ps --filter "name=^umberto-qdrant$" --format '{{.Names}}' | grep -q '^umberto-qdrant$'; then
@@ -146,7 +146,7 @@ else
         -p "${QDRANT_PORT}:6333" \
         -v umberto-qdrant-storage:/qdrant/storage \
         --restart always \
-        qdrant/qdrant >/dev/null
+        qdrant/qdrant:v1.16.3 >/dev/null
     ok "Qdrant container created and started on port $QDRANT_PORT."
 fi
 
@@ -265,6 +265,8 @@ cat > "$STREAMLIT_PLIST" <<EOF
         <string>${PROJECT_ROOT}/src/gui/streamlit_app.py</string>
         <string>--server.port</string>
         <string>8501</string>
+        <string>--server.address</string>
+        <string>127.0.0.1</string>
     </array>
     <key>WorkingDirectory</key>
     <string>${PROJECT_ROOT}</string>

@@ -266,8 +266,9 @@ function Ensure-QdrantContainer {
         exit 1
     }
 
-    Write-Host "  Pulling qdrant/qdrant image..."
-    docker pull qdrant/qdrant
+    Write-Host "  Pulling qdrant/qdrant:v1.16.3..."
+    docker pull qdrant/qdrant:v1.16.3
+    if ($LASTEXITCODE -ne 0) { throw "docker pull failed (exit $LASTEXITCODE)" }
 
     $existing = docker ps -a --filter "name=^umberto-qdrant$" --format "{{.Names}}" 2>$null
     if ($existing -match "umberto-qdrant") {
@@ -287,7 +288,7 @@ function Ensure-QdrantContainer {
         -p "${QdrantPort}:6333" `
         -v umberto-qdrant-storage:/qdrant/storage `
         --restart always `
-        qdrant/qdrant | Out-Null
+        qdrant/qdrant:v1.16.3 | Out-Null
     Write-Ok "Qdrant container created and started on port $QdrantPort."
 }
 
@@ -367,7 +368,7 @@ function Install-StreamlitStartup([string]$root) {
     Write-Step "Streamlit startup task"
     $taskName  = "UmbertoStreamlit"
     $exe       = "`"$root\.venv\Scripts\python.exe`""
-    $arg       = "-m streamlit run `"$root\src\gui\streamlit_app.py`" --server.port 8501"
+    $arg       = "-m streamlit run `"$root\src\gui\streamlit_app.py`" --server.port 8501 --server.address 127.0.0.1"
     $action    = New-ScheduledTaskAction -Execute $exe -Argument $arg -WorkingDirectory $root
     $trigger   = New-ScheduledTaskTrigger -AtLogOn
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited

@@ -139,7 +139,11 @@ if command -v docker &>/dev/null; then
     ok "Docker already installed."
 else
     echo "  Installing Docker Engine via official install script..."
-    curl -fsSL https://get.docker.com | sudo sh
+    # Download the official script to a temp file first so it can be inspected
+    # rather than piping straight from curl into sudo sh.
+    curl -fsSL https://get.docker.com -o /tmp/docker-install.sh
+    sudo sh /tmp/docker-install.sh
+    rm -f /tmp/docker-install.sh
     sudo systemctl enable --now docker
 
     # Add user to docker group so future sessions work without sudo
@@ -167,8 +171,8 @@ if ! $DOCKER ps --filter "name=^umberto-qdrant$" --format '{{.Names}}' | grep -q
     fi
 fi
 
-echo "  Pulling qdrant/qdrant..."
-$DOCKER pull qdrant/qdrant
+echo "  Pulling qdrant/qdrant:v1.16.3..."
+$DOCKER pull qdrant/qdrant:v1.16.3
 
 if $DOCKER ps -a --filter "name=^umberto-qdrant$" --format '{{.Names}}' | grep -q '^umberto-qdrant$'; then
     if $DOCKER ps --filter "name=^umberto-qdrant$" --format '{{.Names}}' | grep -q '^umberto-qdrant$'; then
@@ -184,7 +188,7 @@ else
         -p "${QDRANT_PORT}:6333" \
         -v umberto-qdrant-storage:/qdrant/storage \
         --restart always \
-        qdrant/qdrant >/dev/null
+        qdrant/qdrant:v1.16.3 >/dev/null
     ok "Qdrant container created and started on port $QDRANT_PORT."
 fi
 
@@ -282,7 +286,7 @@ After=network.target umberto-indexer.service
 [Service]
 Type=simple
 WorkingDirectory=${PROJECT_ROOT}
-ExecStart=${VENV_PYTHON} -m streamlit run ${PROJECT_ROOT}/src/gui/streamlit_app.py --server.port 8501
+ExecStart=${VENV_PYTHON} -m streamlit run ${PROJECT_ROOT}/src/gui/streamlit_app.py --server.port 8501 --server.address 127.0.0.1
 Environment=PYTHONPATH=${PROJECT_ROOT}
 Restart=on-failure
 RestartSec=10

@@ -120,22 +120,25 @@ python -m src.cli.commands health
 
 Umberto includes a background indexing worker that picks up jobs from a file-based queue, processing one at a time.
 
-**Windows Service** (recommended):
+**Windows Service** (recommended) or **Linux systemd** / **macOS launchd**:
+use the full installer for your platform, which sets up the worker service for you:
 ```bash
-scripts\install_service.bat    # Auto-elevates, installs & starts
-```
-
-**Linux systemd** (user-level):
-```bash
-scripts/install_service.sh      # Writes unit, enables with --user
-```
-
-**macOS launchd**:
-```bash
-scripts/install_service_macos.sh
+scripts\install\install_windows.ps1
+bash scripts/install/install_linux.sh
+bash scripts/install/install_macos.sh
 ```
 
 **All platforms** — the worker is also auto-started as a detached subprocess when the GUI submits an indexing job. No manual setup needed for basic use.
+
+Inspect and manage everything with the management CLI:
+```bash
+python src/cli/commands.py doctor        # installation & runtime health checks
+python src/cli/commands.py status        # worker state + pending jobs
+python src/cli/commands.py collections   # collections with doc/chunk counts
+python src/cli/commands.py backup        # portable JSON backup of all collections
+python src/cli/commands.py restore --backup-dir <dir> --collection <name>
+python src/cli/commands.py logs --lines 100
+```
 
 Worker state is communicated via JSON files in the data directory:
 - `indexing_jobs.json` — job queue
