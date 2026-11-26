@@ -718,6 +718,10 @@ def create_parser() -> argparse.ArgumentParser:
     from src.cli.search_commands import create_search_parsers
     create_search_parsers(subparsers)
 
+    # Management commands (doctor/status/backup/restore/logs/collections)
+    from src.cli.manage_commands import create_manage_parsers
+    create_manage_parsers(subparsers)
+
     # Corpus indexing command
     index_corpus_parser = subparsers.add_parser(
         'index-corpus',
