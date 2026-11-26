@@ -1,12 +1,12 @@
 # Umberto - GPU-Accelerated Semantic Document Search
-# https://github.com/umberto/umberto
+#
+# Runtime dependencies. For development/testing, install
+# requirements-dev.txt instead (it includes this file).
 
 # === Core Dependencies ===
 numpy>=1.24.0
 psutil>=5.9.0
 tqdm>=4.65.0
-dataclasses-json>=0.6.0
-scikit-learn>=1.3.0
 
 # === Vector Database (Persistent Storage) ===
 qdrant-client==1.16.2
@@ -23,25 +23,13 @@ odfpy>=1.4.0
 beautifulsoup4>=4.12.0
 
 # === Embeddings (GPU-Accelerated) ===
-# Install with CUDA: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+# For GPU builds install the CUDA wheel separately, e.g.:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
 torch>=2.0.0
-torchvision>=0.15.0
 transformers>=4.30.0
 tokenizers>=0.13.0
 accelerate>=0.20.0
 sentence-transformers>=2.2.0
-
-# === Optional: Better Performance ===
-# For CPU: Intel MKL or OpenBLAS (usually bundled with NumPy)
-# For GPU: CUDA Toolkit (see PyTorch installation below)
-
-# === Development & Testing ===
-pytest>=7.4.0
-pytest-cov>=4.1.0
-pytest-xvfb>=1.0.0  # Virtual framebuffer for headless testing
-black>=23.0.0
-ruff>=0.1.0
-mypy>=1.4.0
 
 # === Web UI ===
 streamlit>=1.30.0
@@ -52,8 +40,3 @@ mcp[cli]>=1.27,<2
 # === Background Indexing Worker ===
 # Windows service support (optional — only needed for "install as service" feature)
 pywin32>=306; sys_platform == "win32"
-
-# === GPU Support (PyTorch with CUDA) ===
-# Install separately based on your CUDA version:
-# CUDA 11.8: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
-# CUDA 12.1: pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
