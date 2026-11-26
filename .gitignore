@@ -191,3 +191,14 @@ data/
 /.zencoder
 /.qodo
 /.playwright-mcp
+
+# Local scratch (not part of the app)
+nul
+sieve_output.txt
+_search_output.json
+_search_*.py
+_list_collection.py
+.plans/
+start_mcp.sh
+.commandcode
+.zenflow

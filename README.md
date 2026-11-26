@@ -35,19 +35,29 @@ A local document search application with dual-index architecture: vector embeddi
 
 ### 1. Clone and Setup
 ```bash
-git clone https://github.com/umberto/umberto.git
+git clone <your-umberto-repo-url>
 cd umberto
 python -m venv .venv
 .venv\Scripts\activate  # Windows
 # source .venv/bin/activate  # Linux/macOS
 ```
 
+Or use the full installer (sets up Python, venv, Docker/Qdrant, worker service, and startup task):
+```bash
+# Windows (PowerShell)
+scripts\install\install_windows.ps1
+# Linux / macOS
+bash scripts/install/install_linux.sh
+bash scripts/install/install_macos.sh
+```
+
 ### 2. Install Dependencies
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt        # runtime
+# pip install -r requirements-dev.txt  # + testing/linting (for development)
 
 # For GPU support (CUDA 12.1):
-pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu121
+pip install torch --index-url https://download.pytorch.org/whl/cu121
 ```
 
 ### 3. Start Qdrant (Required)
@@ -57,7 +67,7 @@ Choose one:
 ```bash
 # Option A: Qdrant only (docker run — lightweight, 1 container)
 docker run -d --name qdrant -p 6333:6333 -p 6334:6334 \
-  -v qdrant_storage:/qdrant/storage qdrant/qdrant
+  -v qdrant_storage:/qdrant/storage qdrant/qdrant:v1.16.3
 
 # Option B: All services via Docker Compose (Qdrant + worker + Streamlit UI)
 docker compose up -d
@@ -75,7 +85,13 @@ python -m src.cli.commands index --input-dir "C:\path\to\papers" --new-only
 python -m src.cli.commands search "machine learning" --json
 ```
 
-### 6. Run Tests
+### 6. Check Health
+```bash
+python -m src.cli.commands doctor   # python/imports/data dir/qdrant/worker diagnostics
+python -m src.cli.commands status   # worker + pending jobs
+```
+
+### 7. Run Tests
 ```bash
 python -m pytest tests/ -v
 ```
