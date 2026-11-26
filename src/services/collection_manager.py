@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import List, Optional
 from ..models.collection import Collection
 from src.config import COLLECTIONS_FILE as _DEFAULT_COLLECTIONS_FILE
+from src.utils.fs import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -56,14 +57,12 @@ class CollectionManager:
         self._load()
 
     def _save(self) -> None:
-        """Save collections to JSON file."""
+        """Save collections to JSON file (atomic)."""
         try:
-            self.settings_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.settings_path, 'w', encoding='utf-8') as f:
-                json.dump({
-                    "collections": [c.to_dict() for c in self._collections],
-                    "active_collection": self._active_collection_name
-                }, f, indent=2)
+            atomic_write_json(self.settings_path, {
+                "collections": [c.to_dict() for c in self._collections],
+                "active_collection": self._active_collection_name
+            }, indent=2)
             logger.info(f"Saved {len(self._collections)} collections to {self.settings_path}")
         except Exception as e:
             logger.error(f"Failed to save collections: {e}")

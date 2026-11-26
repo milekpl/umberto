@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 
 from platformdirs import user_config_dir, user_data_dir
+from src.utils.fs import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -29,10 +30,8 @@ def _read_settings() -> dict:
 
 
 def _write_settings(settings: dict) -> None:
-    _CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    _SETTINGS_FILE.write_text(
-        json.dumps(settings, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
+    # Atomic write: a crash mid-write must not truncate settings.json
+    atomic_write_json(_SETTINGS_FILE, settings, ensure_ascii=False)
 
 
 def save_data_dir(path: str | Path) -> None:

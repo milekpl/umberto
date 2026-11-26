@@ -14,10 +14,15 @@ from typing import List, Optional
 
 from src.models.checkpoint import IndexingCheckpoint
 from src.config import CHECKPOINTS_DIR as _CHECKPOINTS_DIR
+from src.utils.fs import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_CHECKPOINTS_DIR = str(_CHECKPOINTS_DIR)
+
+# Keep only the newest N timestamped backups; durable indexing saves a
+# checkpoint every few seconds, so without pruning they grow without bound.
+_BACKUP_KEEP = 5
 
 
 class CheckpointManager:
@@ -58,19 +63,19 @@ class CheckpointManager:
             checkpoint.last_updated_at = datetime.now().isoformat()
             checkpoint.last_checkpoint_at = datetime.now().isoformat()
 
-            # Save to active checkpoint
-            with open(self.active_checkpoint_path, 'w', encoding='utf-8') as f:
-                json.dump(checkpoint.to_dict(), f, indent=2, ensure_ascii=False)
+            # Save to active checkpoint (atomic: readers never see partial JSON)
+            atomic_write_json(self.active_checkpoint_path, checkpoint.to_dict(),
+                              ensure_ascii=False)
             logger.info(f"Saved active checkpoint to {self.active_checkpoint_path}")
 
-            # Create timestamped backup
+            # Create timestamped backup (atomic)
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             backup_filename = f"checkpoint_{timestamp}.json"
             backup_path = os.path.join(self.checkpoint_dir, backup_filename)
-            with open(backup_path, 'w', encoding='utf-8') as f:
-                json.dump(checkpoint.to_dict(), f, indent=2, ensure_ascii=False)
+            atomic_write_json(backup_path, checkpoint.to_dict(), ensure_ascii=False)
             logger.info(f"Created timestamped backup: {backup_filename}")
 
+            self._prune_backups()
             return True
 
         except IOError as e:
@@ -79,6 +84,19 @@ class CheckpointManager:
         except Exception as e:
             logger.error(f"Unexpected error saving checkpoint: {e}")
             return False
+
+    def _prune_backups(self) -> None:
+        """Keep only the newest _BACKUP_KEEP timestamped backups."""
+        try:
+            backups = sorted(glob.glob(os.path.join(self.checkpoint_dir, "checkpoint_*.json")))
+            for old in backups[:-_BACKUP_KEEP] if len(backups) > _BACKUP_KEEP else []:
+                try:
+                    os.remove(old)
+                    logger.debug(f"Pruned old checkpoint backup: {os.path.basename(old)}")
+                except OSError as e:
+                    logger.warning(f"Failed to prune checkpoint backup {old}: {e}")
+        except Exception as e:
+            logger.warning(f"Backup pruning failed: {e}")
 
     def load_checkpoint(self) -> Optional[IndexingCheckpoint]:
         """

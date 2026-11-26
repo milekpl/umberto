@@ -260,3 +260,41 @@ class TestCheckpointManager:
         assert loaded.stats.total_files == 50
         assert loaded.stats.successful_files == 23
         assert loaded.stats.failed_files == 2
+
+
+class TestBackupPruning:
+    """R4: save_checkpoint creates a timestamped backup per call; durable
+    indexing saves every few seconds, so backups must be pruned or the
+    checkpoint dir grows without bound."""
+
+    def test_backups_pruned_to_limit(self, checkpoint_manager, temp_checkpoint_dir):
+        """Saving far more than the keep-limit prunes the oldest backups."""
+        import src.services.checkpoint_manager as cm
+        from src.models.checkpoint import IndexingCheckpoint, IndexingStats
+
+        class _FakeDT(datetime):
+            counter = 0
+
+            @classmethod
+            def now(cls, tz=None):
+                cls.counter += 1
+                return datetime(2026, 11, 26, 12, 0, cls.counter % 60)
+
+        with patch.object(cm, "datetime", _FakeDT):
+            for _ in range(8):
+                cp = IndexingCheckpoint(
+                    run_id="prune-run",
+                    status="in_progress",
+                    files_to_index=["a.txt", "b.txt"],
+                    current_file_index=1,
+                    stats=IndexingStats(processed_files=1, successful_files=1),
+                )
+                assert checkpoint_manager.save_checkpoint(cp)
+
+        backups = [f for f in os.listdir(temp_checkpoint_dir)
+                   if f.startswith("checkpoint_")]
+        assert len(backups) == 5, f"expected 5 kept backups, found {backups}"
+        # the active checkpoint must still be intact and loadable
+        loaded = checkpoint_manager.load_checkpoint()
+        assert loaded is not None
+        assert loaded.run_id == "prune-run"

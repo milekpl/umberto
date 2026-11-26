@@ -23,11 +23,12 @@ class TestCheckpointConfig:
 
     def test_default_values(self):
         """Test CheckpointConfig has correct default values."""
-        from src.config import CHECKPOINTS_DIR, LOGS_DIR
+        from src.config import LOGS_DIR
         config = CheckpointConfig()
         assert config.commit_every_documents == 50
         assert config.commit_every_seconds == 60
-        assert config.checkpoint_dir == str(CHECKPOINTS_DIR)
+        # None = the service-level default (canonical CHECKPOINTS_DIR/<collection>)
+        assert config.checkpoint_dir is None
         assert config.skip_errors is True
         assert config.max_retries == 1
         assert config.sync_tantivy is True
