@@ -1867,8 +1867,11 @@ class UnifiedIndexService:
         """
         Remove chunks for files that no longer exist on disk.
 
-        Scrolls Qdrant for all unique file_path values, checks each path,
-        and deletes chunks for missing files.
+        R18 batched flow: ONE Qdrant scroll collects file_path + doc_id,
+        all missing files are removed with a SINGLE batched Qdrant delete
+        (MatchAny over file_path), local Tantivy deletes happen per orphan
+        doc, and the sidecar is saved exactly once. The old implementation
+        did one Qdrant delete RPC + one fsync'd sidecar write PER document.
 
         Returns dict with {checked, deleted, failed, errors}.
         """
@@ -1877,15 +1880,15 @@ class UnifiedIndexService:
             result["errors"].append("Qdrant not available")
             return result
 
-        # Collect unique file_paths from Qdrant
-        file_paths: set = set()
+        # Collect file_path -> {doc_id, ...} in a single scroll pass
+        file_docs: Dict[str, set] = {}
         try:
             offset = None
             while True:
                 scroll_result = self.qdrant.client.scroll(
                     collection_name=self.config.collection_name,
                     limit=10000,
-                    with_payload=["file_path"],
+                    with_payload=["file_path", "doc_id"],
                     with_vectors=False,
                     offset=offset,
                 )
@@ -1893,9 +1896,14 @@ class UnifiedIndexService:
                 if not points:
                     break
                 for p in points:
-                    fp = (p.payload or {}).get("file_path", "")
-                    if fp:
-                        file_paths.add(fp)
+                    payload = p.payload or {}
+                    fp = payload.get("file_path", "")
+                    if not fp:
+                        continue
+                    doc_ids = file_docs.setdefault(fp, set())
+                    did = payload.get("doc_id", "")
+                    if did:
+                        doc_ids.add(did)
                 offset = scroll_result[1] if len(scroll_result) > 1 else None
                 if not offset:
                     break
@@ -1903,45 +1911,36 @@ class UnifiedIndexService:
             result["errors"].append(f"Scroll failed: {e}")
             return result
 
-        result["checked"] = len(file_paths)
-        total = len(file_paths)
+        result["checked"] = len(file_docs)
+        missing = [fp for fp in sorted(file_docs) if not os.path.exists(fp)]
+        if not missing:
+            return result
 
-        for i, fp in enumerate(sorted(file_paths)):
-            if progress_callback:
-                progress_callback(i + 1, total)
+        if progress_callback:
+            progress_callback(len(missing), len(missing))
 
-            if os.path.exists(fp):
-                continue
+        try:
+            # One batched delete in Qdrant (single round-trip)
+            self.qdrant.delete_by_file_paths(missing)
 
-            # File gone — find all doc_ids for this file_path and delete them
-            try:
-                from qdrant_client.models import MatchValue, FieldCondition, Filter
-                scroll2 = self.qdrant.client.scroll(
-                    collection_name=self.config.collection_name,
-                    limit=10000,
-                    with_payload=["doc_id"],
-                    with_vectors=False,
-                    scroll_filter=Filter(must=[FieldCondition(key="file_path", match=MatchValue(value=fp))]),
-                )
-                doc_ids = set()
-                for p in scroll2[0]:
-                    did = (p.payload or {}).get("doc_id", "")
-                    if did:
-                        doc_ids.add(did)
+            # Local Tantivy deletes (no network cost)
+            orphan_docs: set = set()
+            for fp in missing:
+                orphan_docs |= file_docs[fp]
+            if self.tantivy:
+                for did in orphan_docs:
+                    self.tantivy.delete_by_doc_id(did)
+            result["deleted"] += len(orphan_docs)
 
-                for did in doc_ids:
-                    self.delete_document(did)
-                result["deleted"] += len(doc_ids)
-
-                # Update sidecar
-                indexed = self._get_indexed_files()
-                if fp in indexed:
-                    indexed.discard(fp)
-                    self._save_metadata(indexed)
-
-            except Exception as e:
-                result["errors"].append(f"Failed to delete {fp}: {e}")
-                result["failed"] += 1
+            # Single sidecar update for all pruned files
+            indexed = self._get_indexed_files()
+            indexed.difference_update(missing)
+            self._save_metadata(indexed)
+        except Exception as e:
+            result["errors"].append(
+                f"Failed to delete {len(missing)} files: {e}"
+            )
+            result["failed"] += len(missing)
 
         return result
 

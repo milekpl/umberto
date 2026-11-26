@@ -489,6 +489,38 @@ class QdrantManager:
 
         return results
 
+    def delete_by_file_paths(self, file_paths: List[str]) -> int:
+        """
+        Delete all points whose file_path is in the given set — ONE RPC
+        (R18: the old prune path deleted per-document, i.e. one round-trip
+        per document).
+
+        Args:
+            file_paths: File paths whose chunks should all be removed.
+
+        Returns:
+            Number of points deleted.
+        """
+        if not file_paths:
+            return 0
+
+        from qdrant_client.models import Filter, FieldCondition, MatchAny
+
+        result = self.client.delete(
+            collection_name=self.config.collection_name,
+            points_selector=Filter(
+                must=[
+                    FieldCondition(
+                        key="file_path", match=MatchAny(any=list(file_paths))
+                    )
+                ]
+            ),
+        )
+
+        return getattr(result, "affected", None) or getattr(
+            result, "points_affected", 0
+        )
+
     def delete_by_doc_id(self, doc_id: str) -> int:
         """
         Delete all points for a document.
