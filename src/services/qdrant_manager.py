@@ -604,6 +604,34 @@ class QdrantManager:
                 doc_ids.append(did)
         return doc_ids
 
+    def retrieve_texts(
+        self, chunk_ids: List[str]
+    ) -> Dict[str, str]:
+        """Bulk-fetch chunk texts for the given chunk_ids in ONE RPC.
+
+        Used by UnifiedIndexService.search to fill snippet texts that were
+        dropped from the search payload (R17). Returns {chunk_id: text}
+        for the points found; missing ids are simply absent from the dict.
+        """
+        if not chunk_ids:
+            return {}
+        try:
+            records = self.client.retrieve(
+                collection_name=self.config.collection_name,
+                ids=list(chunk_ids),
+                with_payload=["text"],
+                with_vectors=False,
+            )
+            out: Dict[str, str] = {}
+            for rec in records:
+                payload = rec.payload or {}
+                if payload.get("text"):
+                    out[str(rec.id)] = payload["text"]
+            return out
+        except Exception as e:
+            logger.warning(f"retrieve_texts failed: {e}")
+            return {}
+
     def delete_by_file_paths(self, file_paths: List[str]) -> int:
         """
         Delete all points whose file_path is in the given set — ONE RPC

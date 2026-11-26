@@ -1309,24 +1309,20 @@ class UnifiedIndexService:
         # 6. Slice for pagination
         results = deduped[offset:offset + top_k]
 
-        # 7. Fill missing text snippets for results from Qdrant-only chunks
-        missing_doc_ids = (
-            [r.doc_id for r in results if not r.text and r.doc_id] if self.tantivy else []
-        )
-        if missing_doc_ids:
+        # 7. Fill missing snippet texts (R17 dropped "text" from the search
+        #    payload) with ONE bulk Qdrant retrieve for the displayed chunks.
+        #    Tantivy-fed results already carry text; only Qdrant-only results
+        #    need enrichment.
+        missing = [r for r in results if not r.text and r.chunk_id]
+        if missing and self.qdrant:
             try:
-                snippet_hits = self.tantivy.search(
-                    query_str=query,
-                    limit=len(missing_doc_ids) * 3,
-                    doc_filter=missing_doc_ids,
+                text_map = self.qdrant.retrieve_texts(
+                    [r.chunk_id for r in missing]
                 )
-                text_lookup: Dict[str, str] = {}
-                for hit in snippet_hits:
-                    if hit.doc_id not in text_lookup:
-                        text_lookup[hit.doc_id] = hit.text
-                for r in results:
-                    if not r.text and r.doc_id in text_lookup:
-                        r.text = text_lookup[r.doc_id]
+                for r in missing:
+                    t = text_map.get(r.chunk_id)
+                    if t:
+                        r.text = t
             except Exception as e:
                 logger.warning(f"Snippet enrichment failed: {e}")
 
