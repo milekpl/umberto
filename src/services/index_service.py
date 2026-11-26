@@ -1035,8 +1035,9 @@ class UnifiedIndexService:
                         payloads[idx].update(am)
 
                 logger.info(f"Storing {len(embeddings)} embeddings to Qdrant...")
-                # Use chunk_id as point_id for deduplication (upsert updates existing points)
-                point_ids = [c["chunk_id"] for c in valid_chunks]
+                # Deterministic UUIDs derived from chunk_id for deduplication,
+                # matching the single-document path (upsert updates existing points).
+                point_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, c["chunk_id"])) for c in valid_chunks]
                 self.qdrant.upsert_embeddings(embeddings, payloads, point_ids=point_ids)
                 logger.info(f"Stored {len(embeddings)} points in Qdrant")
 
