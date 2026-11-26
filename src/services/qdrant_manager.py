@@ -155,10 +155,11 @@ class QdrantManager:
     No re-embedding of documents during search.
     """
 
-    DEFAULT_CONFIG = QdrantConfig()
-
     def __init__(self, config: Optional[QdrantConfig] = None):
-        self.config = config or self.DEFAULT_CONFIG
+        # R20: fresh config per instance — the old class-level DEFAULT_CONFIG
+        # was a shared mutable dataclass (mutating one manager's config
+        # silently affected every other manager).
+        self.config = config if config is not None else QdrantConfig()
         self._client = None
         self._collection_initialized = False
         self._point_counter = 0
@@ -186,6 +187,13 @@ class QdrantManager:
                 )
             elif self.config.connection_mode in ("docker", "cloud"):
                 # Remote server (Docker or Cloud)
+                if not self.config.url:
+                    raise RuntimeError(
+                        "Qdrant connection_mode is 'docker' or 'cloud' but no URL "
+                        "is configured. Set QdrantConfig.url (e.g. "
+                        "http://localhost:6333) or use connection_mode='local' "
+                        "with a storage path."
+                    )
                 # Force REST API to avoid gRPC version issues
                 kwargs = {
                     "url": self.config.url,
@@ -213,9 +221,13 @@ class QdrantManager:
                 self._client = QdrantClient(**kwargs)
                 logger.info(f"Qdrant connected to remote: {self.config.url}")
             else:
-                # In-memory (for testing)
-                self._client = QdrantClient(":memory:")
-                logger.info("Qdrant initialized in-memory (testing mode)")
+                # R20: never fall back to a silent in-memory Qdrant — an
+                # empty config meant "we lost everything on restart".
+                raise RuntimeError(
+                    "No Qdrant target configured: set connection_mode + url "
+                    "(docker/cloud) or a storage path (local mode). "
+                    "In-memory fallback is intentionally disabled."
+                )
 
         except ImportError as e:
             raise ImportError(
@@ -348,6 +360,16 @@ class QdrantManager:
                 f"Embeddings ({len(embeddings)}) and payloads ({len(payloads)}) must have same length"
             )
 
+        # R20: fail early on dimension mismatch with an actionable error
+        # instead of an opaque Qdrant RPC failure mid-batch.
+        if embeddings and len(embeddings[0]) != self.config.vector_size:
+            raise ValueError(
+                f"Embedding dimension {len(embeddings[0])} does not match "
+                f"collection vector_size {self.config.vector_size}. "
+                f"The collection was created with a different embedding model — "
+                f"recreate the collection or fix the embedding_model config."
+            )
+
         # Use provided point_ids or generate new ones
         if point_ids is None:
             point_ids = [self._next_point_id() for _ in embeddings]
@@ -365,10 +387,10 @@ class QdrantManager:
 
             points = []
             for emb, payload, point_id in zip(batch_embeddings, batch_payloads, batch_ids):
-                # Use deterministic point_id (allows upsert to update existing points)
-                payload["point_id"] = point_id
-
-                points.append(PointStruct(id=point_id, vector=emb, payload=payload))
+                # R20: copy the payload — the caller's dicts must not be mutated.
+                # point_id in the payload enables dedup lookups.
+                stored_payload = {**payload, "point_id": point_id}
+                points.append(PointStruct(id=point_id, vector=emb, payload=stored_payload))
 
             # Upsert batch
             self.client.upsert(
