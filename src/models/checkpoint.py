@@ -10,9 +10,8 @@ from datetime import datetime
 from typing import List, Optional
 import uuid
 import json
-from src.config import CHECKPOINTS_DIR as _CHECKPOINTS_DIR, LOGS_DIR as _LOGS_DIR
+from src.config import LOGS_DIR as _LOGS_DIR
 
-_DEFAULT_CHECKPOINT_DIR = str(_CHECKPOINTS_DIR)
 _DEFAULT_LOGS_DIR = str(_LOGS_DIR)
 
 
@@ -22,7 +21,8 @@ class CheckpointConfig:
 
     commit_every_documents: int = 50
     commit_every_seconds: int = 60
-    checkpoint_dir: str = _DEFAULT_CHECKPOINT_DIR
+    # None → the service-level default (canonical CHECKPOINTS_DIR/<collection>).
+    checkpoint_dir: Optional[str] = None
     skip_errors: bool = True
     max_retries: int = 1
     sync_tantivy: bool = True

@@ -465,7 +465,9 @@ class TestResumeFunctionality:
                 current_file_index=i + 1,
                 stats=IndexingStats(processed_files=i+1, successful_files=i+1)
             )
-            service.save_checkpoint(checkpoint)
+            CheckpointManager(
+                checkpoint_dir=str(Path(temp_dirs["qdrant_dir"]) / ".checkpoints")
+            ).save_checkpoint(checkpoint)
 
         # Verify 3 docs are in Qdrant
         doc_ids_1 = get_doc_ids_from_qdrant(service)
@@ -525,7 +527,9 @@ class TestResumeFunctionality:
             current_file_index=2,
             stats=IndexingStats(processed_files=2, successful_files=2)
         )
-        service.save_checkpoint(checkpoint)
+        CheckpointManager(
+            checkpoint_dir=str(Path(temp_dirs["qdrant_dir"]) / ".checkpoints")
+        ).save_checkpoint(checkpoint)
 
         # Verify only 2 docs in Qdrant
         doc_ids_before = get_doc_ids_from_qdrant(service)
@@ -586,7 +590,9 @@ class TestResumeFunctionality:
             ],
             stats=IndexingStats(processed_files=2, successful_files=2)
         )
-        service.save_checkpoint(checkpoint)
+        CheckpointManager(
+            checkpoint_dir=str(Path(temp_dirs["qdrant_dir"]) / ".checkpoints")
+        ).save_checkpoint(checkpoint)
 
         # Verify 2 docs in Qdrant
         doc_ids_before = get_doc_ids_from_qdrant(service)
@@ -676,7 +682,9 @@ class TestDurabilityEdgeCases:
             current_file_index=1,
             stats=IndexingStats(processed_files=1, successful_files=1)
         )
-        service1.save_checkpoint(checkpoint)
+        CheckpointManager(
+            checkpoint_dir=str(Path(temp_dirs["qdrant_dir"]) / ".checkpoints")
+        ).save_checkpoint(checkpoint)
         service1.close()
 
         # Verify checkpoint file exists

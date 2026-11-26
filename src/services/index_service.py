@@ -1952,6 +1952,15 @@ class UnifiedIndexService:
         config = checkpoint_config or CheckpointConfig()
         start_time = time.time()
 
+        # Resolve checkpoint storage: an explicit checkpoint_dir in the config
+        # (per-run isolation, e.g. tests or per-collection worker jobs) takes
+        # precedence over the service-level default (canonical
+        # CHECKPOINTS_DIR/<collection>).
+        if config.checkpoint_dir:
+            cp_mgr = CheckpointManager(checkpoint_dir=config.checkpoint_dir)
+        else:
+            cp_mgr = self._checkpoint_manager
+
         # Initialize error logger
         error_logger = ErrorLogger(
             log_dir=config.error_log_path,
@@ -1959,7 +1968,7 @@ class UnifiedIndexService:
         )
 
         # Try to load checkpoint for resume
-        checkpoint = self.load_checkpoint()
+        checkpoint = cp_mgr.load_checkpoint()
         start_index = 0
 
         if checkpoint and checkpoint.status == "in_progress":
@@ -2073,7 +2082,7 @@ class UnifiedIndexService:
                 checkpoint.last_checkpoint_at = datetime.now().isoformat()
                 # Flush the in-memory indexed-files set to disk at each checkpoint
                 self._save_metadata(_tracked_indexed_files)
-                self.save_checkpoint(checkpoint)
+                cp_mgr.save_checkpoint(checkpoint)
                 logger.info(f"Checkpoint saved at {i + 1}/{len(files_to_index)} files")
                 last_checkpoint_time = time.time()
                 docs_since_checkpoint = 0
@@ -2083,7 +2092,7 @@ class UnifiedIndexService:
         checkpoint.last_checkpoint_at = datetime.now().isoformat()
         # Final flush of the in-memory indexed-files set
         self._save_metadata(_tracked_indexed_files)
-        self.save_checkpoint(checkpoint)
+        cp_mgr.save_checkpoint(checkpoint)
 
         # Merge all deferred Tantivy segments now that indexing is complete.
         # Disabled optimize due to stack overflow risk with large indices.
