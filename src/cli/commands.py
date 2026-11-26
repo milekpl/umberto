@@ -19,7 +19,7 @@ if _src_path not in sys.path:
     sys.path.insert(0, _src_path)
 
 from src.services.index_service import UnifiedIndexService, IndexConfig
-from src.models.checkpoint import CheckpointConfig
+from src.models.checkpoint import CheckpointConfig, resolve_resume
 from src.config import LOGS_DIR as _LOGS_DIR
 
 
@@ -123,12 +123,14 @@ def cmd_index(args) -> int:
         ))
 
         # Setup checkpoint config
+        # NOTE: no explicit checkpoint_dir — durable indexing uses the
+        # service-level canonical dir (CHECKPOINTS_DIR/<collection>), the same
+        # one load_checkpoint()/clear_checkpoints() read and write.
         checkpoint_config = CheckpointConfig(
             commit_every_documents=args.commit_every,
             commit_every_seconds=args.commit_every_seconds,
             sync_tantivy=args.sync_tantivy,
             verbose=args.verbose,
-            checkpoint_dir=os.path.join(index_service.config.qdrant_path, ".checkpoints"),
             error_log_path=str(_LOGS_DIR)
         )
 
@@ -174,19 +176,25 @@ def cmd_index(args) -> int:
         # Check for existing checkpoint to resume
         checkpoint = index_service.load_checkpoint()
         if checkpoint and checkpoint.status == "in_progress" and not args.clear_checkpoints:
-            if args.resume or not args.clear_checkpoints:
+            should_resume, remaining_files = resolve_resume(checkpoint, args.resume, args.input_dir)
+            if should_resume:
                 print("[{}] Resuming from checkpoint: {} ({} files remaining)".format(
                     datetime.now().strftime("%H:%M:%S"),
                     checkpoint.run_id,
-                    len(checkpoint.files_to_index) - checkpoint.current_file_index
+                    len(remaining_files)
                 ))
-                files = checkpoint.files_to_index[checkpoint.current_file_index:]
+                files = remaining_files
+            else:
+                print("[{}] A checkpoint exists but resume conditions are not met "
+                      "(requires --resume with a matching input dir); starting fresh.".format(
+                          datetime.now().strftime("%H:%M:%S")))
 
         # Run durable indexing
         result = index_service.index_documents_durable(
             file_paths=files,
             checkpoint_config=checkpoint_config,
-            progress_callback=progress_callback
+            progress_callback=progress_callback,
+            input_dir=args.input_dir,
         )
 
         # Print final results

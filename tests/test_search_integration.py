@@ -378,7 +378,8 @@ class TestCliFilterParsing:
                 assert call_kwargs["query_filter"] is None
 
     def test_keyword_only_with_filter(self):
-        """Keyword-only path builds combined query string from filter."""
+        """Keyword-only path builds combined query string from filter
+        (safe builder: phrases quoted, values escaped — see R7)."""
         from src.cli.search_commands import cmd_search
         import argparse
         args = argparse.Namespace(
@@ -394,11 +395,11 @@ class TestCliFilterParsing:
             with patch("src.cli.search_commands._output_json"):
                 cmd_search(args)
                 qs = instance.tantivy.search.call_args[1]["query_str"]
-                assert "deep learning" in qs
-                assert "journal_abbrev:sensors" in qs
+                assert '"deep learning"' in qs
+                assert 'journal_abbrev:"sensors"' in qs
 
     def test_keyword_only_no_filter(self):
-        """Keyword-only without filter passes raw query."""
+        """Keyword-only without filter passes the query as a single quoted phrase."""
         from src.cli.search_commands import cmd_search
         import argparse
         args = argparse.Namespace(
@@ -413,7 +414,7 @@ class TestCliFilterParsing:
             with patch("src.cli.search_commands._output_json"):
                 cmd_search(args)
                 qs = instance.tantivy.search.call_args[1]["query_str"]
-                assert qs == "deep learning"
+                assert qs == '"deep learning"'
 
 
 # ── _output_json UTF-8 encoding ─────────────────────────────────────

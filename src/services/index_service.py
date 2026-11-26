@@ -37,7 +37,8 @@ from src.services.query_builder import build_tantivy_query, QueryBuildError
 from src.utils.fs import atomic_write_json
 from src.models.checkpoint import (
     CheckpointConfig, IndexingCheckpoint, IndexedDocumentInfo,
-    FailedDocumentInfo, IndexingStats, DurableIndexingResult
+    FailedDocumentInfo, IndexingStats, DurableIndexingResult,
+    resolve_resume
 )
 from src.models.errors import IndexingError, ErrorPhase, ErrorSeverity
 from src.services.checkpoint_manager import CheckpointManager
@@ -1947,7 +1948,8 @@ class UnifiedIndexService:
         file_paths: List[str],
         checkpoint_config: Optional[CheckpointConfig] = None,
         progress_callback=None,
-        error_callback=None
+        error_callback=None,
+        input_dir: Optional[str] = None
     ) -> DurableIndexingResult:
         """
         Index documents with checkpointing for durability.
@@ -1955,11 +1957,18 @@ class UnifiedIndexService:
         Commits after N documents or N seconds, logs all errors,
         and allows resume from checkpoint.
 
+        Resume is gated: an existing in-progress checkpoint is only picked
+        up when its recorded ``input_dir`` matches the ``input_dir`` passed
+        here (see ``resolve_resume``). Callers that don't know the input
+        directory cannot resume.
+
         Args:
             file_paths: List of file paths to index
             checkpoint_config: Checkpoint configuration (uses defaults if None)
             progress_callback: Optional callback(processed, total, current_file)
             error_callback: Optional callback(error: IndexingError)
+            input_dir: The directory these files were scanned from; recorded
+                in the checkpoint and required for resume.
 
         Returns:
             DurableIndexingResult with stats
@@ -1988,18 +1997,26 @@ class UnifiedIndexService:
         checkpoint = cp_mgr.load_checkpoint()
         start_index = 0
 
-        if checkpoint and checkpoint.status == "in_progress":
-            # Resume from checkpoint
+        should_resume, remaining = resolve_resume(checkpoint, True, input_dir or "")
+        if should_resume:
+            # Resume from checkpoint (input_dir match verified by resolve_resume)
             logger.info(f"Resuming from checkpoint: {checkpoint.run_id}")
             start_index = checkpoint.current_file_index
             files_to_index = checkpoint.files_to_index
         else:
+            if checkpoint and checkpoint.status == "in_progress":
+                logger.warning(
+                    "Ignoring existing in-progress checkpoint "
+                    f"({checkpoint.run_id}): input_dir mismatch or no input_dir "
+                    "recorded. Starting fresh."
+                )
             # Start fresh
             files_to_index = file_paths
             checkpoint = IndexingCheckpoint(
                 run_id=str(uuid.uuid4()),
                 config_snapshot=config,
                 status="in_progress",
+                input_dir=input_dir,
                 files_to_index=file_paths,
                 started_at=datetime.now().isoformat(),
                 last_updated_at=datetime.now().isoformat(),

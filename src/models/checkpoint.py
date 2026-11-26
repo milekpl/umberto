@@ -5,9 +5,10 @@ Provides data structures for tracking indexing progress, errors, and statistics
 during the durable indexing process.
 """
 
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, asdict, fields
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
+import os
 import uuid
 import json
 from src.config import LOGS_DIR as _LOGS_DIR
@@ -146,6 +147,7 @@ class IndexingCheckpoint:
     run_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     config_snapshot: CheckpointConfig = field(default_factory=CheckpointConfig)
     status: str = "in_progress"  # "in_progress", "completed", "failed", "paused"
+    input_dir: Optional[str] = None  # the --input-dir this run was built for
     files_to_index: List[str] = field(default_factory=list)
     current_file_index: int = 0
     indexed_documents: List[IndexedDocumentInfo] = field(default_factory=list)
@@ -170,6 +172,10 @@ class IndexingCheckpoint:
     @classmethod
     def from_dict(cls, data: dict) -> 'IndexingCheckpoint':
         """Create IndexingCheckpoint from dictionary."""
+        data = dict(data)
+        # Backward compatibility: checkpoints written before input_dir existed
+        # simply get input_dir=None.
+        data.setdefault("input_dir", None)
         # Convert nested dataclasses
         if 'config_snapshot' in data and isinstance(data['config_snapshot'], dict):
             data['config_snapshot'] = CheckpointConfig.from_dict(data['config_snapshot'])
@@ -190,7 +196,55 @@ class IndexingCheckpoint:
                 ErrorEntry.from_dict(err) if isinstance(err, dict) else err
                 for err in data['error_log']
             ]
+        # Drop unknown keys so future schema changes don't break loading.
+        allowed = {f.name for f in fields(cls)}
+        data = {k: v for k, v in data.items() if k in allowed}
         return cls(**data)
+
+
+def normalize_dir(path: str) -> str:
+    """Normalize a directory path for reliable comparison.
+
+    Handles the common Windows spellings of the same location: backslash vs
+    slash, case, and the ``\\\\?\\`` extended-length prefix.
+    """
+    p = os.path.normpath(path)
+    if os.name == "nt":
+        if p.startswith("\\\\?\\"):
+            p = p[4:]
+        p = p.lower()
+    return p
+
+
+def resolve_resume(
+    checkpoint: Optional[IndexingCheckpoint],
+    resume: bool,
+    input_dir: str,
+) -> Tuple[bool, List[str]]:
+    """Decide whether an indexing run should resume from *checkpoint*.
+
+    Resume requires ALL of:
+      * an explicit resume request (``resume=True``),
+      * an in-progress checkpoint,
+      * a checkpoint ``input_dir`` that matches the current ``input_dir``
+        (a checkpoint without a recorded input_dir is legacy and is never
+        resumed silently),
+      * at least one file remaining in the checkpoint's file list.
+
+    Returns ``(should_resume, remaining_files)``.
+    """
+    if not resume:
+        return False, []
+    if checkpoint is None or checkpoint.status != "in_progress":
+        return False, []
+    if not checkpoint.input_dir or not input_dir:
+        return False, []
+    if normalize_dir(checkpoint.input_dir) != normalize_dir(input_dir):
+        return False, []
+    remaining = checkpoint.files_to_index[checkpoint.current_file_index:]
+    if not remaining:
+        return False, []
+    return True, remaining
 
 
 @dataclass

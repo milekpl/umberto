@@ -65,6 +65,7 @@ def test_durable_saves_checkpoint_to_configured_dir(durable_env):
     result = service.index_documents_durable(
         file_paths=["a.txt", "b.txt"],
         checkpoint_config=_config(tmp_path, checkpoint_dir=ckpt_dir),
+        input_dir=str(tmp_path / "papers"),
     )
 
     assert result.successful_files == 2
@@ -82,6 +83,7 @@ def test_durable_resumes_from_configured_dir(durable_env):
     cm.save_checkpoint(IndexingCheckpoint(
         run_id="r1",
         status="in_progress",
+        input_dir=str(tmp_path / "papers"),
         files_to_index=["a.txt", "b.txt"],
         current_file_index=1,
         stats=IndexingStats(processed_files=1, successful_files=1),
@@ -90,6 +92,7 @@ def test_durable_resumes_from_configured_dir(durable_env):
     result = service.index_documents_durable(
         file_paths=["a.txt", "b.txt"],
         checkpoint_config=_config(tmp_path, checkpoint_dir=ckpt_dir),
+        input_dir=str(tmp_path / "papers"),
     )
 
     # Resume must skip the already-processed file.
@@ -109,6 +112,7 @@ def test_durable_default_uses_per_collection_canonical_dir(durable_env):
     result = service.index_documents_durable(
         file_paths=["a.txt"],
         checkpoint_config=_config(tmp_path),
+        input_dir=str(tmp_path / "papers"),
     )
 
     assert result.successful_files == 1

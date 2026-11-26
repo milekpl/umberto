@@ -1,0 +1,128 @@
+"""R10: worker auto-resume must use per-collection checkpoint dirs and
+pass the job's input_dir into durable indexing so the resume gate in
+``resolve_resume`` can match it.
+
+These are wiring tests: they construct ``IndexingWorker`` against
+monkeypatched temp paths and stubs, so no real Qdrant/torch is needed.
+"""
+import argparse
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+import src.worker.indexing_worker as iw
+from src.models.checkpoint import IndexingCheckpoint, IndexingStats
+from src.services.checkpoint_manager import CheckpointManager
+
+
+def _seed_checkpoint(base_data_dir, collection, input_dir, files, idx=0):
+    """Persist an in-progress checkpoint under <base>/checkpoints/<collection>."""
+    d = base_data_dir / "checkpoints" / collection
+    d.mkdir(parents=True, exist_ok=True)
+    cp = IndexingCheckpoint(
+        run_id="r1",
+        status="in_progress",
+        input_dir=input_dir,
+        files_to_index=files,
+        current_file_index=idx,
+    )
+    CheckpointManager(checkpoint_dir=str(d)).save_checkpoint(cp)
+
+
+def _make_worker(tmp_path, monkeypatch):
+    """Build an IndexingWorker against temp paths + stubbed collection manager."""
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(iw, "_DATA_DIR", data_dir)
+    monkeypatch.setattr(iw, "_JOBS_FILE", tmp_path / "jobs.json")
+    monkeypatch.setattr(iw, "_STATUS_FILE", tmp_path / "status.json")
+    monkeypatch.setattr(iw, "_LOCK_FILE", tmp_path / ".worker.lock")
+    fake_mgr = MagicMock()
+    fake_mgr.get_collections.return_value = [
+        SimpleNamespace(name="col1", source_folders=["/src"])
+    ]
+    fake_mgr.get_collection.return_value = None
+    monkeypatch.setattr(iw, "CollectionManager", lambda: fake_mgr)
+    return iw.IndexingWorker(), data_dir
+
+
+class TestWorkerCheckpointDirs:
+    def test_collection_checkpoint_dir_is_per_collection(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(iw, "_DATA_DIR", tmp_path / "data")
+        p = iw.collection_checkpoint_dir("col1")
+        assert p.replace("\\", "/").endswith("data/checkpoints/col1")
+
+    def test_on_startup_uses_per_collection_dir(self, tmp_path, monkeypatch):
+        worker, data_dir = _make_worker(tmp_path, monkeypatch)
+        queued = []
+        worker._queue.prepend_job = lambda job: queued.append(job)
+        _seed_checkpoint(data_dir, "col1", "/src", ["a.txt", "b.txt"], idx=0)
+        worker._on_startup()
+        assert len(queued) == 1
+        assert queued[0].collection == "col1"
+        assert queued[0].input_dir == "/src"
+        assert queued[0].options.get("resume") is True
+
+    def test_on_startup_ignores_legacy_shared_dir(self, tmp_path, monkeypatch):
+        """A checkpoint in the old shared <data>/checkpoints/ dir must not
+        be picked up as belonging to a collection."""
+        worker, data_dir = _make_worker(tmp_path, monkeypatch)
+        queued = []
+        worker._queue.prepend_job = lambda job: queued.append(job)
+        legacy_dir = data_dir / "checkpoints"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        cp = IndexingCheckpoint(
+            run_id="legacy", status="in_progress",
+            input_dir="/src", files_to_index=["a.txt"],
+        )
+        CheckpointManager(checkpoint_dir=str(legacy_dir)).save_checkpoint(cp)
+        worker._on_startup()
+        assert queued == []
+
+
+class TestProcessJobInputDir:
+    def _run(self, tmp_path, monkeypatch, job_input_dir, seeded_input_dir=None, files=("a.txt",)):
+        worker, _ = _make_worker(tmp_path, monkeypatch)
+        fake_service = MagicMock()
+        if seeded_input_dir is not None:
+            ckpt = IndexingCheckpoint(
+                run_id="r1", status="in_progress",
+                input_dir=seeded_input_dir,
+                files_to_index=list(files),
+            )
+            fake_service.load_checkpoint.return_value = ckpt
+        else:
+            fake_service.load_checkpoint.return_value = None
+        fake_service.get_indexed_files_fast.return_value = []
+        fake_service.index_documents_durable.return_value = SimpleNamespace(
+            total_files=0, successful_files=0, failed_files=0,
+            errors=[], success=True,
+        )
+        monkeypatch.setattr(iw, "UnifiedIndexService", lambda config: fake_service)
+        job = iw.IndexingJob(
+            job_id="j1",
+            collection="col1",
+            input_dir=job_input_dir,
+            options={"new_only": False, "resume": True, "batch_size": 50},
+            submitted_at="now",
+            status="pending",
+        )
+        worker._process_job(job)
+        assert fake_service.index_documents_durable.called
+        return fake_service.index_documents_durable.call_args
+
+    def test_job_input_dir_forwarded(self, tmp_path, monkeypatch):
+        call = self._run(tmp_path, monkeypatch, job_input_dir="/src/x")
+        assert call.kwargs.get("input_dir") == "/src/x"
+
+    def test_auto_resume_uses_checkpoint_own_input_dir(self, tmp_path, monkeypatch):
+        """An auto-resume job has no directory of its own; it resumes the
+        checkpoint it was created for, so the checkpoint's own input_dir is
+        passed (matching gate semantics, not a silent fresh run)."""
+        call = self._run(
+            tmp_path, monkeypatch,
+            job_input_dir="",
+            seeded_input_dir="/old/papers",
+        )
+        assert call.kwargs.get("input_dir") == "/old/papers"

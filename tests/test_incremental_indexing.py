@@ -190,6 +190,7 @@ class TestIncrementalCommits:
         result = service.index_documents_durable(
             file_paths=test_files,
             checkpoint_config=checkpoint_config,
+            input_dir=str(Path(temp_dirs["test_dir"])),
         )
 
         # Verify results
@@ -244,6 +245,7 @@ class TestIncrementalCommits:
         result = service.index_documents_durable(
             file_paths=test_files,
             checkpoint_config=checkpoint_config,
+            input_dir=str(Path(temp_dirs["test_dir"])),
         )
 
         assert result.successful_files == 10
@@ -282,6 +284,7 @@ class TestIncrementalCommits:
         result = service.index_documents_durable(
             file_paths=test_files,
             checkpoint_config=checkpoint_config,
+            input_dir=str(Path(temp_dirs["test_dir"])),
         )
 
         assert result.successful_files == 3
@@ -342,6 +345,7 @@ class TestCrashSimulation:
             result = service.index_documents_durable(
                 file_paths=test_files,
                 checkpoint_config=checkpoint_config,
+                input_dir=str(Path(temp_dirs["test_dir"])),
             )
 
         # Verify: 4 successful, 1 failed
@@ -402,6 +406,7 @@ class TestCrashSimulation:
             result = service.index_documents_durable(
                 file_paths=test_files,
                 checkpoint_config=checkpoint_config,
+                input_dir=str(Path(temp_dirs["test_dir"])),
             )
 
         # 2 successful before crash, 1 failed (crash), 2 remaining skipped or failed
@@ -461,6 +466,7 @@ class TestResumeFunctionality:
             from src.models.checkpoint import IndexingCheckpoint, IndexingStats
             checkpoint = IndexingCheckpoint(
                 status="in_progress",
+                input_dir=str(Path(temp_dirs["test_dir"])),
                 files_to_index=test_files,  # Full list for resume
                 current_file_index=i + 1,
                 stats=IndexingStats(processed_files=i+1, successful_files=i+1)
@@ -477,6 +483,7 @@ class TestResumeFunctionality:
         result = service.index_documents_durable(
             file_paths=test_files,  # Full list
             checkpoint_config=checkpoint_config,
+            input_dir=str(Path(temp_dirs["test_dir"])),
         )
 
         # Should process remaining 2 files
@@ -523,6 +530,7 @@ class TestResumeFunctionality:
         checkpoint = IndexingCheckpoint(
             run_id="crash-test-run",
             status="in_progress",
+            input_dir=str(Path(temp_dirs["test_dir"])),
             files_to_index=test_files,
             current_file_index=2,
             stats=IndexingStats(processed_files=2, successful_files=2)
@@ -546,6 +554,7 @@ class TestResumeFunctionality:
         result = service.index_documents_durable(
             file_paths=test_files,
             checkpoint_config=checkpoint_config,
+            input_dir=str(Path(temp_dirs["test_dir"])),
         )
 
         # Should resume and index remaining 2 files
@@ -583,6 +592,7 @@ class TestResumeFunctionality:
         from src.models.checkpoint import IndexingCheckpoint, IndexingStats
         checkpoint = IndexingCheckpoint(
             status="in_progress",
+            input_dir=str(Path(temp_dirs["test_dir"])),
             files_to_index=test_files,
             current_file_index=2,
             indexed_documents=[
@@ -609,6 +619,7 @@ class TestResumeFunctionality:
         result = service.index_documents_durable(
             file_paths=test_files,
             checkpoint_config=checkpoint_config,
+            input_dir=str(Path(temp_dirs["test_dir"])),
         )
 
         # All 5 should be successful (2 pre-indexed + 3 newly indexed)
@@ -678,6 +689,7 @@ class TestDurabilityEdgeCases:
         from src.models.checkpoint import IndexingCheckpoint, IndexingStats
         checkpoint = IndexingCheckpoint(
             status="paused",
+            input_dir=str(Path(temp_dirs["test_dir"])),
             files_to_index=test_files,
             current_file_index=1,
             stats=IndexingStats(processed_files=1, successful_files=1)
@@ -706,6 +718,7 @@ class TestDurabilityEdgeCases:
         result2 = service2.index_documents_durable(
             file_paths=test_files,
             checkpoint_config=checkpoint_config,
+            input_dir=str(Path(temp_dirs["test_dir"])),
         )
 
         assert result2.successful_files == 2

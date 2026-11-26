@@ -344,6 +344,16 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def collection_checkpoint_dir(collection_name: str) -> str:
+    """Per-collection checkpoint directory: <APP_DATA_DIR>/checkpoints/<name>.
+
+    Matches the canonical directory used by ``UnifiedIndexService``
+    (CHECKPOINTS_DIR/<collection>), so worker auto-resume and the
+    service-level checkpoint API agree.
+    """
+    return str(_DATA_DIR / "checkpoints" / collection_name)
+
+
 def _build_index_config(collection_name: str) -> IndexConfig:
     config = IndexConfig(collection_name=collection_name)
     config.qdrant_connection_mode = "docker"  # worker always targets the shared Docker Qdrant
@@ -451,7 +461,7 @@ class IndexingWorker:
             return
 
         for collection in collections:
-            checkpoint_dir = str(_DATA_DIR / "checkpoints")
+            checkpoint_dir = collection_checkpoint_dir(collection.name)
             try:
                 cm = CheckpointManager(checkpoint_dir=checkpoint_dir)
                 if not cm.has_checkpoint():
@@ -526,11 +536,21 @@ class IndexingWorker:
             )
 
             # Estimate total for progress display
+            existing = None
             total = len(all_files)
             if resume:
                 existing = service.load_checkpoint()
                 if existing and existing.status == "in_progress":
                     total = len(existing.files_to_index)
+
+            # The resume gate (resolve_resume) compares input dirs, so the
+            # durable call must be told which directory this run belongs to.
+            # An auto-resume job has no directory of its own: it resumes the
+            # checkpoint it was created for, so pass that checkpoint's own
+            # input_dir rather than letting the run start fresh.
+            durable_input_dir = job.input_dir or None
+            if not durable_input_dir and existing is not None and existing.status == "in_progress":
+                durable_input_dir = existing.input_dir
 
             prog = {"indexed": 0, "total": total, "failed": 0}
             last_status_write = [time.monotonic()]
@@ -553,6 +573,7 @@ class IndexingWorker:
                 all_files,
                 checkpoint_config=checkpoint_config,
                 progress_callback=_progress_cb,
+                input_dir=durable_input_dir,
             )
 
             final_status = "completed" if result.failed_files == 0 else "completed_with_errors"
