@@ -47,6 +47,27 @@ except ImportError:
 _THIS_SCRIPT = str(Path(__file__).resolve())
 
 
+def user_data_dir() -> str:
+    """Data directory the INSTALLING interactive user's tools use.
+
+    The SCM starts services as LocalSystem (or Local Service), whose
+    %LOCALAPPDATA% points at C:\\Windows\\System32\\config\\systemprofile —
+    a different home than the user who installed Umberto. Without pinning
+    UMBERTO_DATA_DIR to this path, the service worker reads/writes a
+    different APP_DATA_DIR than the GUI and CLI (see src/config.py).
+    """
+    def _is_system_profile(p: str) -> bool:
+        return p.lower().startswith(r"c:\windows\system32\config")
+
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata and not _is_system_profile(local_appdata):
+        return str(Path(local_appdata) / "Umberto" / "Umberto")
+    profile = os.environ.get("USERPROFILE")
+    if profile and not _is_system_profile(profile):
+        return str(Path(profile) / "AppData" / "Local" / "Umberto" / "Umberto")
+    return str(Path.home() / "AppData" / "Local" / "Umberto" / "Umberto")
+
+
 class UmbertoIndexerService(win32serviceutil.ServiceFramework):
     _svc_name_ = "UmbertoIndexer"
     _svc_display_name_ = "Umberto Indexing Worker"
@@ -81,6 +102,14 @@ class UmbertoIndexerService(win32serviceutil.ServiceFramework):
         # Tell the SCM the service is running — MUST happen before any
         # slow initialisation or the SCM will kill us with error 2186.
         self.ReportServiceStatus(win32service.SERVICE_RUNNING)
+
+        # R13: pin the data directory to the installing user's home BEFORE
+        # the worker (and therefore src.config) is imported — the env var
+        # is read at import time. As LocalSystem, %LOCALAPPDATA% would
+        # otherwise point at systemprofile and the worker would use a
+        # different APP_DATA_DIR than the GUI/CLI.
+        os.environ["UMBERTO_DATA_DIR"] = user_data_dir()
+        os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
         servicemanager.LogMsg(
             servicemanager.EVENTLOG_INFORMATION_TYPE,
