@@ -291,6 +291,7 @@ class UnifiedIndexService:
 
         # Lazy-load embedding model only when needed (for search/indexing)
         self.embedding_model = None
+        self.embedding_device = None  # resolved when the model actually loads
         self.embedding_dim = 384  # Default, will be updated when model loads
         self._embedding_initialized = False
 
@@ -371,6 +372,10 @@ class UnifiedIndexService:
 
     def _init_embedding(self) -> None:
         """Initialize embedding service (lazy - only loads when needed)."""
+        # R19: expose the attributes from the start so health_check() and any
+        # introspection work before the model is actually loaded.
+        self.embedding_model = None
+        self.embedding_device = None
         # Skip embedding if configured to do so (for rebuild-keyword)
         if self.config.skip_embedding:
             logger.info("Skipping embedding model loading (skip_embedding=True)")
@@ -1823,7 +1828,7 @@ class UnifiedIndexService:
             else {"error": "not available"},
             "embedding": {
                 "model": self.config.embedding_model,
-                "device": self.embedding_device,
+                "device": getattr(self, "embedding_device", None),
                 "dimension": getattr(self, "embedding_dim", None),
             },
         }
