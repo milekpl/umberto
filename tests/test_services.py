@@ -477,10 +477,11 @@ class TestUnifiedIndexService:
     def test_index_config_defaults(self):
         """Test IndexConfig default values"""
         from src.services.index_service import IndexConfig
+        from src.config import QDRANT_DIR, TANTIVY_BASE_DIR
 
         config = IndexConfig()
-        assert config.qdrant_path == "./data/qdrant"
-        assert config.tantivy_path == "./data/tantivy"
+        assert config.qdrant_path == str(QDRANT_DIR)
+        assert config.tantivy_path == str(TANTIVY_BASE_DIR)
         assert config.chunk_size == 512
         assert config.chunk_overlap == 50
         assert config.semantic_weight == 0.7
@@ -535,7 +536,7 @@ class TestUnifiedIndexService:
             total_documents=100,
             total_chunks=500,
             qdrant_points=500,
-            whoosh_docs=500,
+            tantivy_docs=500,
             embedding_model="bge-m3",
         )
 

@@ -174,7 +174,7 @@ class TestStreamlitDataHandling:
             mock_service = MockService.return_value
             mock_service.search.return_value = []
 
-            service = _get_index_service("test_collection", use_docker=False)
+            service = _get_index_service("test_collection")
             assert service is not None
 
 
