@@ -702,11 +702,11 @@ class UnifiedIndexService:
             batch = texts[i : i + batch_size]
             embeddings = self._encode_with_oom_retry(batch, batch_size)
             all_embeddings.append(embeddings)
-            # Periodically clear CUDA cached memory between batches to prevent
-            # heap fragmentation from triggering false OOMs.
-            if self.embedding_device and self.embedding_device.startswith("cuda"):
-                import torch
-                torch.cuda.empty_cache()
+            # R16: no per-batch torch.cuda.empty_cache() here — releasing the
+            # allocator cache between every batch forces a full CUDA sync each
+            # time and destroys throughput. The CUDA caching allocator
+            # reuses blocks; empty_cache in the OOM-retry path below is the
+            # only place a release is actually useful.
 
         return (
             all_embeddings[0] if len(all_embeddings) == 1 else np.vstack(all_embeddings)
@@ -726,8 +726,21 @@ class UnifiedIndexService:
                     convert_to_numpy=True,
                 )
             except RuntimeError as e:
+                # R24: retry ONLY on genuine out-of-memory. The old check
+                # (`"cuda" in err_str`) treated any CUDA-related RuntimeError
+                # (broken context, illegal memory access, ...) as OOM and
+                # retried pointlessly — and eventually bounced the (shared,
+                # cached) model to CPU as a "last resort".
                 err_str = str(e).lower()
-                if "out of memory" in err_str or "cuda" in err_str:
+                is_oom = "out of memory" in err_str
+                if not is_oom:
+                    try:
+                        import torch
+
+                        is_oom = isinstance(e, torch.cuda.OutOfMemoryError)
+                    except Exception:
+                        pass
+                if is_oom:
                     # Free cached CUDA memory before retrying
                     try:
                         import torch
