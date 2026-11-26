@@ -51,7 +51,12 @@ COPY scripts/ scripts/
 # Default data directory inside the container.
 # Override with UMBERTO_DATA_DIR env var or a bind mount in docker-compose.yml.
 ENV UMBERTO_DATA_DIR=/data
-RUN mkdir -p /data
+RUN useradd --create-home --shell /usr/sbin/nologin umberto \
+    && mkdir -p /data \
+    && chown -R umberto:umberto /data /app
+
+# Run as an unprivileged user
+USER umberto
 
 # Streamlit port
 EXPOSE 8501
