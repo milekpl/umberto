@@ -31,8 +31,24 @@ def _acquire_exclusive(fd: int, blocking: bool) -> None:
     """Acquire an exclusive (write) lock on *fd*."""
     if _HAS_WIN32:
         import msvcrt
-        flags = msvcrt.LK_NBLCK if not blocking else msvcrt.LK_LOCK
-        msvcrt.locking(fd, flags, 1)
+        if not blocking:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            # CPython implements msvcrt.locking(LK_LOCK) as a poll loop with
+            # ~1000 ms Sleep() between attempts, so a "blocking" acquisition
+            # can lag up to a full second after the lock frees. That wake
+            # latency makes unlocked check-then-act patterns around this
+            # lock clobber concurrently written data. Poll LK_NBLCK with a
+            # short, growing backoff instead.
+            import time as _time
+            delay = 0.005
+            while True:
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    return
+                except OSError:
+                    _time.sleep(delay)
+                    delay = min(delay * 2, 0.05)
     elif _HAS_FCNTL:
         import fcntl
         flags = fcntl.LOCK_EX

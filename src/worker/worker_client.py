@@ -183,7 +183,13 @@ def submit_job(
 
     Returns the new job_id (UUID string).
     """
-    _ensure_jobs_file()
+    # R11: NO unlocked check-then-act here. mkdir is safe without the lock,
+    # and the missing-file case is handled by the except branch inside the
+    # locked section below. (The old _ensure_jobs_file() checked
+    # exists() OUTSIDE the lock and then wrote an empty file INSIDE it —
+    # with coarse lock wake latency that stale empty write could land
+    # after other threads appended jobs, wiping them.)
+    _DATA_DIR.mkdir(parents=True, exist_ok=True)
     job_id = str(uuid.uuid4())
     job = {
         "job_id": job_id,
@@ -198,9 +204,22 @@ def submit_job(
         "status": "pending",
         "completed_at": None,
     }
-    data = _read_jobs()
-    data["jobs"].append(job)
-    _write_jobs(data)
+    # R11: read + append + write must happen inside ONE lock acquisition.
+    # The old code took the lock separately for _read_jobs() and
+    # _write_jobs(), so concurrent submissions interleaved read/write and
+    # silently lost jobs (classic read-modify-write race).
+    lock_path = str(_JOBS_FILE.with_suffix(".lock"))
+    tmp = _JOBS_FILE.with_suffix(".tmp")
+    with file_lock(lock_path):
+        try:
+            with open(_JOBS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            data = {"version": 1, "jobs": []}
+        data.setdefault("jobs", []).append(job)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+        os.replace(tmp, _JOBS_FILE)
     return job_id
 
 
@@ -292,17 +311,31 @@ def cancel_current_job() -> bool:
     progress_callback will raise KeyboardInterrupt on the next tick.
 
     Returns True if a job was found and marked.
+
+    R11: read + modify + write happen inside ONE lock acquisition.
+    The old code took the lock separately for _read_jobs() and
+    _write_jobs(), so a concurrent submit_job interleaving between the
+    two was silently clobbered.
     """
-    data = _read_jobs()
+    lock_path = str(_JOBS_FILE.with_suffix(".lock"))
+    tmp = _JOBS_FILE.with_suffix(".tmp")
     found = False
-    for j in data["jobs"]:
-        if j["status"] in ("running", "pending"):
-            j["status"] = "cancelled"
-            j["completed_at"] = _now_iso()
-            found = True
-            break
-    if found:
-        _write_jobs(data)
+    with file_lock(lock_path):
+        try:
+            with open(_JOBS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            data = {"version": 1, "jobs": []}
+        for j in data["jobs"]:
+            if j["status"] in ("running", "pending"):
+                j["status"] = "cancelled"
+                j["completed_at"] = _now_iso()
+                found = True
+                break
+        if found:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, _JOBS_FILE)
     return found
 
 
@@ -321,12 +354,6 @@ def get_job(job_id: str) -> Optional[dict]:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _ensure_jobs_file() -> None:
-    if not _JOBS_FILE.exists():
-        _DATA_DIR.mkdir(parents=True, exist_ok=True)
-        _write_jobs({"version": 1, "jobs": []})
 
 
 def _read_jobs() -> dict:
