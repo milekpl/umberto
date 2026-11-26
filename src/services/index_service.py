@@ -628,7 +628,7 @@ class UnifiedIndexService:
                 scroll_result = self.qdrant.client.scroll(
                     collection_name=self.config.collection_name,
                     limit=10000,
-                    with_payload=True,
+                    with_payload=["file_path"],  # R17: narrow read
                     with_vectors=False,
                     offset=offset,
                 )
@@ -1496,11 +1496,11 @@ class UnifiedIndexService:
             try:
                 logger.info("Scanning Qdrant for indexed documents...")
 
-                # Get all points with payloads
+                # Get all points with payloads (R17: only the fields listing needs)
                 scroll_result = self.qdrant.client.scroll(
                     collection_name=self.config.collection_name,
                     limit=10000,
-                    with_payload=True
+                    with_payload=["doc_id", "file_path", "title", "mtime"]
                 )
 
                 points = list(scroll_result[0])
@@ -1525,7 +1525,7 @@ class UnifiedIndexService:
                     scroll_result = self.qdrant.client.scroll(
                         collection_name=self.config.collection_name,
                         limit=10000,
-                        with_payload=True,
+                        with_payload=["doc_id", "file_path", "title", "mtime"],
                         offset=offset
                     )
                     points = list(scroll_result[0])
@@ -1726,7 +1726,7 @@ class UnifiedIndexService:
                     collection_name=self.config.collection_name,
                     limit=1000,
                     offset=offset,
-                    with_payload=True,
+                    with_payload=["file_path", "chunk_id", "mtime"],  # R17: narrow read
                     with_vectors=False
                 )
                 points = scroll_result[0]

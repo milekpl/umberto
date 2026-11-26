@@ -136,6 +136,17 @@ def build_qdrant_filter(query_filter: Optional[Dict[str, Any]] = None):
     return Filter(must=conditions) if conditions else None
 
 
+# R17: payload fields fetched by the search hot path. Full chunk "text" is
+# intentionally excluded — search snippets come from the Tantivy stored text
+# (UnifiedIndexService.search step 7), while doc-get (get_points_by_doc_id)
+# keeps fetching the full payload for full-text reconstruction.
+SEARCH_PAYLOAD_FIELDS = [
+    "uuid", "doc_id", "chunk_id", "file_path", "title", "metadata",
+    "doi", "article_title", "journal", "journal_abbrev", "authors",
+    "keywords", "publication_year", "mtime",
+]
+
+
 class QdrantManager:
     """
     Manages persistent vector storage using Qdrant.
@@ -409,7 +420,7 @@ class QdrantManager:
             limit=limit,
             offset=offset,
             query_filter=qdrant_filter,
-            with_payload=True,
+            with_payload=SEARCH_PAYLOAD_FIELDS,
             with_vectors=False,
         )
 
