@@ -18,6 +18,7 @@ from datetime import datetime
 from typing import Any, Dict, List
 
 from src.services.index_service import UnifiedIndexService, IndexConfig, SearchResult
+from src.services.query_builder import build_tantivy_query, QueryBuildError
 from src.services.document_extractor import DocumentExtractor
 
 logger = logging.getLogger(__name__)
@@ -103,7 +104,7 @@ def _search_result_to_dict(r: SearchResult) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def cmd_search(args: argparse.Namespace) -> int:
-    """Hybrid or keyword-only search."""
+    """Search in hybrid, semantic or keyword mode."""
     service = None
     try:
         # Parse --filter JSON string
@@ -115,31 +116,27 @@ def cmd_search(args: argparse.Namespace) -> int:
                 print(f"ERROR: Invalid --filter JSON: {e}", file=sys.stderr)
                 return 1
 
-        service = _create_service(args.collection, keyword_only=args.keyword_only)
+        mode = getattr(args, "mode", "hybrid") or "hybrid"
+        if getattr(args, "keyword_only", False):
+            mode = "keyword"
 
-        if args.keyword_only:
+        service = _create_service(args.collection, keyword_only=(mode == "keyword"))
+
+        if mode == "keyword":
             # Fast path: no embedding model loaded
             if not service.tantivy:
                 print("ERROR: Tantivy keyword search not available", file=sys.stderr)
                 return 1
 
-            keyword_query_str = args.query
-            if query_filter:
-                filter_terms = []
-                for key, value in query_filter.items():
-                    if isinstance(value, list):
-                        for v in value:
-                            filter_terms.append(f"{key}:{v}")
-                    elif isinstance(value, str):
-                        filter_terms.append(f"{key}:{value}")
-                    elif isinstance(value, (int, float, bool)):
-                        filter_terms.append(f"{key}:{value}")
-                if filter_terms:
-                    keyword_query_str = f"({args.query}) AND ({' AND '.join(filter_terms)})"
+            try:
+                keyword_query_str = build_tantivy_query(args.query, query_filter)
+            except QueryBuildError as e:
+                print(f"ERROR: invalid query/filter: {e}", file=sys.stderr)
+                return 1
 
             tantivy_results = service.tantivy.search(
                 query_str=keyword_query_str,
-                limit=args.top_k + args.offset,
+                limit=args.top_k,
                 offset=args.offset,
             )
             results = [
@@ -154,12 +151,12 @@ def cmd_search(args: argparse.Namespace) -> int:
                     rank=i + 1,
                     source="keyword",
                 )
-                for i, r in enumerate(tantivy_results)
+                for i, r in enumerate(tantivy_results[: args.top_k])
             ]
         else:
             results = service.search(
                 query=args.query, top_k=args.top_k, offset=args.offset,
-                query_filter=query_filter,
+                query_filter=query_filter, mode=mode,
             )
 
         if args.json:
@@ -323,12 +320,15 @@ def create_search_parsers(subparsers) -> None:
     """Add search/list/doc-* subparsers to the main CLI parser."""
 
     # search
-    p = subparsers.add_parser("search", help="Search indexed documents (hybrid or keyword-only)")
+    p = subparsers.add_parser("search", help="Search indexed documents (hybrid, semantic or keyword)")
     p.add_argument("query", type=str, help="Search query")
     p.add_argument("--top-k", type=int, default=10, help="Max results (default: 10)")
     p.add_argument("--offset", type=int, default=0, help="Result offset for pagination (default: 0)")
+    p.add_argument("--mode", type=str, default="hybrid",
+                   choices=["hybrid", "semantic", "keyword"],
+                   help="Search mode: hybrid (default), semantic (Qdrant only) or keyword (Tantivy only, no embedding model)")
     p.add_argument("--keyword-only", "-k", action="store_true",
-                   help="Keyword-only search (fast, no embedding model loaded)")
+                   help="Keyword-only search (alias for --mode keyword; fast, no embedding model loaded)")
     p.add_argument("--json", action="store_true", help="Output as JSON (for agent use)")
     p.add_argument("--collection", type=str, default="umberto",
                    help="Collection name (default: umberto)")

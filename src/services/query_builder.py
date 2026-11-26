@@ -1,0 +1,92 @@
+"""Safe Tantivy query construction (CODE_REVIEW.md 2.7, plan R7).
+
+Replaces f-string interpolation of raw user input / filter values into
+Tantivy query strings. Rules:
+
+- The free-text query is emitted as ONE escaped double-quoted phrase, so
+  user input can never be interpreted as query syntax (``"``, ``AND``,
+  ``field:value``, ...).
+- Filter field names must be exact schema field names (whitelist); this
+  stops field-name injection.
+- Filter values are escaped and double-quoted; ``publication_year`` is the
+  only unquoted (integer) field.
+- Multiple values for one field are OR-joined; different fields are
+  AND-joined.
+
+The result is passed to ``TantivySearch.search`` / tantivy's
+``parse_query``.
+"""
+
+import re
+from typing import Any, Dict, List, Optional, Union
+
+# Every schema field TantivySearch writes (src/services/keyword_search.py).
+# Anything else in a filter dict is rejected, not interpolated.
+ALLOWED_FIELDS = frozenset({
+    "uuid", "doc_id", "chunk_id", "file_path", "title", "text", "metadata",
+    "doi", "journal", "journal_abbrev", "authors", "keywords",
+    "publication_year", "article_title",
+})
+
+_INT_FIELDS = frozenset({"publication_year"})
+
+_FIELD_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+class QueryBuildError(ValueError):
+    """Raised when a query or filter cannot be built safely."""
+
+
+def _escape(value: str) -> str:
+    """Escape backslashes and double quotes for a Tantivy quoted term."""
+    return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _value_clause(field: str, value: Any) -> str:
+    if field in _INT_FIELDS:
+        try:
+            return f"{field}:{int(value)}"
+        except (TypeError, ValueError):
+            raise QueryBuildError(
+                f"Filter value for integer field {field!r} is not a number: {value!r}"
+            )
+    return f'{field}:"{_escape(str(value))}"'
+
+
+def _field_filter(field: str, values: Union[Any, List[Any]]) -> str:
+    if not _FIELD_RE.match(field) or field not in ALLOWED_FIELDS:
+        raise QueryBuildError(f"Unknown or invalid filter field: {field!r}")
+    if isinstance(values, (list, tuple, set)):
+        if not values:
+            raise QueryBuildError(f"Empty value list for filter field {field!r}")
+        return " OR ".join(_value_clause(field, v) for v in values)
+    return _value_clause(field, values)
+
+
+def build_tantivy_query(
+    query: str,
+    filters: Optional[Dict[str, Union[Any, List[Any]]]] = None,
+) -> str:
+    """Build a safe Tantivy query string from user text + filters.
+
+    ``query`` is treated as an opaque phrase (no syntax interpretation).
+    ``filters`` maps schema field names to a value or a list of values
+    (OR within a field, AND across fields).
+
+    Raises:
+        QueryBuildError: empty input, unknown fields, bad values.
+    """
+    parts: List[str] = []
+
+    query = (query or "").strip()
+    if query:
+        parts.append(f'"{_escape(query)}"')
+
+    for field in sorted(filters or {}):
+        parts.append(_field_filter(field, (filters or {})[field]))
+
+    if not parts:
+        raise QueryBuildError("Query and filters are both empty")
+    if len(parts) == 1:
+        return parts[0]
+    return " AND ".join(f"({p})" for p in parts)

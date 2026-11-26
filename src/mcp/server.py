@@ -23,6 +23,7 @@ if _src_path not in sys.path:
     sys.path.insert(0, _src_path)
 
 from mcp.server.fastmcp import FastMCP, Context
+from src.services.query_builder import build_tantivy_query, QueryBuildError
 
 logger = logging.getLogger(__name__)
 
@@ -272,17 +273,10 @@ def create_app() -> FastMCP:
                 if not service.tantivy:
                     return json.dumps({"error": "Tantivy keyword search not available"})
 
-                keyword_query = query
-                if filter:
-                    filter_terms = []
-                    for key, value in filter.items():
-                        if isinstance(value, list):
-                            for v in value:
-                                filter_terms.append(f"{key}:{v}")
-                        else:
-                            filter_terms.append(f"{key}:{value}")
-                    if filter_terms:
-                        keyword_query = f"({query}) AND ({' AND '.join(filter_terms)})"
+                try:
+                    keyword_query = build_tantivy_query(query, filter)
+                except QueryBuildError as e:
+                    return json.dumps({"error": f"invalid query/filter: {e}"})
 
                 tantivy_results = service.tantivy.search(
                     query_str=keyword_query,

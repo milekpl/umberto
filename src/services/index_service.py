@@ -33,6 +33,8 @@ HAS_QT = False
 QSettings = None
 
 # Import durable indexing models and services
+from src.services.query_builder import build_tantivy_query, QueryBuildError
+from src.utils.fs import atomic_write_json
 from src.models.checkpoint import (
     CheckpointConfig, IndexingCheckpoint, IndexedDocumentInfo,
     FailedDocumentInfo, IndexingStats, DurableIndexingResult
@@ -496,8 +498,7 @@ class UnifiedIndexService:
             if indexed_files is not None:
                 metadata["indexed_files"] = sorted(list(indexed_files))
 
-            with open(metadata_path, 'w', encoding='utf-8') as f:
-                json.dump(metadata, f, indent=2, ensure_ascii=False)
+            atomic_write_json(metadata_path, metadata, indent=2, ensure_ascii=False)
 
             logger.debug(f"Saved index metadata to: {metadata_path}")
             return True
@@ -1099,7 +1100,8 @@ class UnifiedIndexService:
             return results
 
     def search(self, query: str, top_k: Optional[int] = None, offset: int = 0,
-               query_filter: Optional[Dict[str, Any]] = None) -> List[SearchResult]:
+               query_filter: Optional[Dict[str, Any]] = None,
+               mode: str = "hybrid") -> List[SearchResult]:
         """
         Search across indexed documents.
 
@@ -1114,21 +1116,33 @@ class UnifiedIndexService:
             offset: Number of results to skip (for pagination)
             query_filter: Optional dict of metadata fields to filter by.
                           Example: {"journal_abbrev": "sensors", "publication_year": 2023}
+            mode: "hybrid" (both backends, default), "semantic" (Qdrant only)
+                  or "keyword" (Tantivy only; no embedding generation, so it
+                  works with skip_embedding services)
 
         Returns:
             List of SearchResult sorted by score
         """
+        if mode not in ("hybrid", "semantic", "keyword"):
+            raise ValueError(f"Invalid search mode: {mode!r} (expected hybrid, semantic or keyword)")
+
         top_k = top_k or self.config.top_k
 
         if not self.qdrant and not self.tantivy:
             raise RuntimeError("No search backend available")
+        if mode == "semantic" and not self.qdrant:
+            raise RuntimeError("Semantic search requires Qdrant")
+        if mode == "keyword" and not self.tantivy:
+            raise RuntimeError("Keyword search requires Tantivy")
 
-        # 1. Generate query embedding
-        query_embedding = self._generate_embedding([query])[0].tolist()
+        # 1. Generate query embedding (not needed for pure keyword search)
+        query_embedding = None
+        if mode in ("hybrid", "semantic"):
+            query_embedding = self._generate_embedding([query])[0].tolist()
 
         # 2. Semantic search (Qdrant) — wide window
         semantic_results = []
-        if self.qdrant:
+        if mode in ("hybrid", "semantic") and self.qdrant:
             try:
                 semantic_results = self.qdrant.search(
                     query_vector=query_embedding,
@@ -1141,32 +1155,35 @@ class UnifiedIndexService:
 
         # 3. Keyword search (Tantivy) — wide window
         keyword_results = []
-        if self.tantivy:
-            # Build filter-augmented query for Tantivy
-            keyword_query_str = query
-            if query_filter:
-                filter_terms = []
-                for key, value in query_filter.items():
-                    if isinstance(value, list):
-                        for v in value:
-                            filter_terms.append(f"{key}:{v}")
-                    elif isinstance(value, str):
-                        filter_terms.append(f"{key}:{value}")
-                    elif isinstance(value, (int, float, bool)):
-                        filter_terms.append(f"{key}:{value}")
-                if filter_terms:
-                    keyword_query_str = f"({query}) AND ({' AND '.join(filter_terms)})"
+        if mode in ("hybrid", "keyword") and self.tantivy:
+            # Safe query building (CODE_REVIEW.md 2.7): no f-string
+            # interpolation of user input / filter values.
             try:
-                keyword_results = self.tantivy.search(
-                    query_str=keyword_query_str,
-                    limit=(offset + top_k) * 4,
-                    offset=0,
-                )
-            except Exception as e:
-                logger.error(f"Keyword search failed: {e}")
+                keyword_query_str = build_tantivy_query(query, query_filter)
+            except QueryBuildError as e:
+                logger.error(f"Could not build keyword query: {e}")
+                keyword_query_str = None
+            if keyword_query_str:
+                try:
+                    keyword_results = self.tantivy.search(
+                        query_str=keyword_query_str,
+                        limit=(offset + top_k) * 4,
+                        offset=0,
+                    )
+                except Exception as e:
+                    logger.error(f"Keyword search failed: {e}")
 
         # 4. Fuse the full window
         fused = self._fuse_results(semantic_results, keyword_results, (offset + top_k) * 4)
+
+        # In single-backend modes the weighted score is monotonic in the raw
+        # score, so only its scale is off — normalize it for clarity.
+        if mode == "semantic":
+            for r in fused:
+                r.final_score = r.semantic_score
+        elif mode == "keyword":
+            for r in fused:
+                r.final_score = r.keyword_score
 
         # 5. Deduplicate by doc_id — keep only the best chunk per document.
         #    This ensures each result is a unique document, and the snippet
@@ -1181,26 +1198,25 @@ class UnifiedIndexService:
         results = deduped[offset:offset + top_k]
 
         # 7. Fill missing text snippets for results from Qdrant-only chunks
-        if self.tantivy:
-            missing_doc_ids = [r.doc_id for r in results if not r.text and r.doc_id]
-        if self.tantivy:
-            missing_doc_ids = [r.doc_id for r in results if not r.text and r.doc_id]
-            if missing_doc_ids:
-                try:
-                    snippet_hits = self.tantivy.search(
-                        query_str=query,
-                        limit=len(missing_doc_ids) * 3,
-                        doc_filter=missing_doc_ids,
-                    )
-                    text_lookup: Dict[str, str] = {}
-                    for hit in snippet_hits:
-                        if hit.doc_id not in text_lookup:
-                            text_lookup[hit.doc_id] = hit.text
-                    for r in results:
-                        if not r.text and r.doc_id in text_lookup:
-                            r.text = text_lookup[r.doc_id]
-                except Exception as e:
-                    logger.warning(f"Snippet enrichment failed: {e}")
+        missing_doc_ids = (
+            [r.doc_id for r in results if not r.text and r.doc_id] if self.tantivy else []
+        )
+        if missing_doc_ids:
+            try:
+                snippet_hits = self.tantivy.search(
+                    query_str=query,
+                    limit=len(missing_doc_ids) * 3,
+                    doc_filter=missing_doc_ids,
+                )
+                text_lookup: Dict[str, str] = {}
+                for hit in snippet_hits:
+                    if hit.doc_id not in text_lookup:
+                        text_lookup[hit.doc_id] = hit.text
+                for r in results:
+                    if not r.text and r.doc_id in text_lookup:
+                        r.text = text_lookup[r.doc_id]
+            except Exception as e:
+                logger.warning(f"Snippet enrichment failed: {e}")
 
         return results
 
