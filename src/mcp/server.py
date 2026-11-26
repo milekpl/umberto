@@ -301,7 +301,7 @@ def create_app() -> FastMCP:
                 if content == "full_text" and results:
                     results = _enrich_full_text(service, results)
 
-                return json.dumps(results)
+                return json.dumps(_dedupe_by_doc(results))
 
             elif mode == "semantic":
                 service = _ensure_search_service(collection, app_ctx)
@@ -353,7 +353,7 @@ def create_app() -> FastMCP:
                 if content == "full_text" and results:
                     results = _enrich_full_text(service, results)
 
-                return json.dumps(results)
+                return json.dumps(_dedupe_by_doc(results))
 
             else:  # hybrid
                 service = _ensure_search_service(collection, app_ctx)
@@ -376,7 +376,7 @@ def create_app() -> FastMCP:
                 if content == "full_text" and output:
                     output = _enrich_full_text(service, output)
 
-                return json.dumps(output)
+                return json.dumps(_dedupe_by_doc(output))
 
         except Exception as e:
             logger.exception("search failed")
@@ -571,8 +571,30 @@ def create_app() -> FastMCP:
 # Helpers
 # ---------------------------------------------------------------------------
 
+# R23: hard cap on full_text handed to an LLM — one huge document must not
+# blow up the MCP response / model context.
+_MAX_FULL_TEXT_CHARS = 256_000
+
+
+def _dedupe_by_doc(results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep only the best-scoring hit per doc_id.
+
+    Input must already be in score order (highest first) — all search paths
+    are. Without this, a chunky document can occupy most of top_k.
+    """
+    seen: set = set()
+    out = []
+    for r in results:
+        doc_id = r.get("doc_id")
+        if doc_id in seen:
+            continue
+        seen.add(doc_id)
+        out.append(r)
+    return out
+
+
 def _enrich_full_text(service, results: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Replace snippet text with full reconstructed document text."""
+    """Replace snippet text with full reconstructed document text (capped)."""
     seen = {}
     for r in results:
         doc_id = r["doc_id"]
@@ -595,7 +617,11 @@ def _enrich_full_text(service, results: List[Dict[str, Any]]) -> List[Dict[str, 
     for r in results:
         doc_id = r["doc_id"]
         if doc_id in full_texts:
-            r["text"] = full_texts[doc_id]
+            full = full_texts[doc_id]
+            if len(full) > _MAX_FULL_TEXT_CHARS:
+                full = full[:_MAX_FULL_TEXT_CHARS]
+                r["truncated"] = True
+            r["text"] = full
 
     return results
 
