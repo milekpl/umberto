@@ -8,6 +8,7 @@ Search queries retrieve from storage - NO re-embedding of documents.
 
 import uuid
 import time
+import threading
 from pathlib import Path
 from typing import List, Dict, Optional, Tuple, Any
 from dataclasses import dataclass, asdict
@@ -146,6 +147,21 @@ SEARCH_PAYLOAD_FIELDS = [
     "keywords", "publication_year", "mtime",
 ]
 
+# Collections whose payload indexes have been ensured in this process.
+# Service objects are cheap to recreate; 10 blocking index RPCs per init
+# are not (each create_payload_index with wait=True stalled ~10s against a
+# busy live server — probed in mcp_probe.py).
+_PAYLOAD_INDEXES_ENSURED: set = set()
+
+# Shared remote Qdrant clients, keyed by (url, port, api_key).
+# One QdrantClient owns one httpx connection pool; creating a client per
+# manager (per collection, per service) leaks keep-alive connections until
+# NEW connections stall in socket.create_connection (probed: e2e hang).
+# Local (embedded, path-based) managers are intentionally NOT shared — each
+# path is a distinct engine.
+_SHARED_REMOTE_CLIENTS: dict = {}
+_SHARED_REMOTE_CLIENTS_LOCK = threading.Lock()
+
 
 class QdrantManager:
     """
@@ -205,9 +221,22 @@ class QdrantManager:
                 if self.config.connection_mode == "cloud" and self.config.api_key:
                     kwargs["api_key"] = self.config.api_key
 
-                self._client = QdrantClient(**kwargs)
+                # Share ONE client (and its connection pool) per (url, api_key)
+                # across all managers in this process — see
+                # _SHARED_REMOTE_CLIENTS above.
+                share_key = (
+                    self.config.url,
+                    kwargs.get("port"),
+                    kwargs.get("api_key", ""),
+                )
+                with _SHARED_REMOTE_CLIENTS_LOCK:
+                    shared = _SHARED_REMOTE_CLIENTS.get(share_key)
+                    if shared is None:
+                        shared = QdrantClient(**kwargs)
+                        _SHARED_REMOTE_CLIENTS[share_key] = shared
+                    self._client = shared
                 logger.info(
-                    f"Qdrant connected to {self.config.connection_mode}: {self.config.url}"
+                    f"Qdrant connected to {self.config.connection_mode}: {self.config.url} (shared client)"
                 )
             elif self.config.path:
                 # Fallback: local path
@@ -308,19 +337,39 @@ class QdrantManager:
         Unfiltered payload scans are O(points); these indexes keep
         filtered search fast on large collections. Failures are logged,
         not raised — indexing must not block collection setup.
+
+        Perf (probed live): each blocking create_payload_index waited ~10s
+        against a loaded server, and service objects are recreated often.
+        So: once per process per collection, skip indexes that already
+        exist, and never wait — the server builds them in the background.
         """
         from qdrant_client.models import PayloadSchemaType
+
+        if collection_name in _PAYLOAD_INDEXES_ENSURED:
+            return
+        _PAYLOAD_INDEXES_ENSURED.add(collection_name)
 
         type_map = {
             "keyword": PayloadSchemaType.KEYWORD,
             "integer": PayloadSchemaType.INTEGER,
         }
+
+        existing = set()
+        try:
+            for idx in self.client.list_payload_indexes(collection_name=collection_name):
+                existing.add(idx.field_name)
+        except Exception as e:
+            logger.debug(f"Could not list payload indexes for {collection_name!r}: {e}")
+
         for field_name, kind in self._FILTER_INDEX_FIELDS.items():
+            if field_name in existing:
+                continue
             try:
                 self.client.create_payload_index(
                     collection_name=collection_name,
                     field_name=field_name,
                     field_schema=type_map[kind],
+                    wait=False,
                 )
             except Exception as e:
                 # Already exists or field absent — either is fine.
@@ -392,11 +441,12 @@ class QdrantManager:
                 stored_payload = {**payload, "point_id": point_id}
                 points.append(PointStruct(id=point_id, vector=emb, payload=stored_payload))
 
-            # Upsert batch
+            # Upsert batch. No wait=True: Qdrant accepts points into its WAL
+            # immediately (writes stay durable); wait=True blocks behind the
+            # server optimizer on a busy live server (~10s per call, probed).
             self.client.upsert(
                 collection_name=self.config.collection_name,
                 points=points,
-                wait=True,  # Wait for confirmation to prevent data loss
             )
 
             total_points += len(points)
@@ -671,15 +721,13 @@ class QdrantManager:
             return {"healthy": False, "status": "error", "error": str(e)}
 
     def close(self) -> None:
-        """Close Qdrant client properly to ensure data is saved."""
-        if self._client:
-            try:
-                # Try to flush to ensure data is written
-                if hasattr(self._client, 'flush'):
-                    self._client.flush()
-            except Exception:
-                pass
-            self._client = None
+        """Release the Qdrant client handle.
+
+        No explicit flush: Qdrant persists writes through its WAL, and a
+        server-wide flush blocks for seconds on a busy live server (probed
+        ~10s).
+        """
+        self._client = None
 
 
 class LocalQdrantManager(QdrantManager):
