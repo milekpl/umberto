@@ -17,7 +17,6 @@ import os
 import tempfile
 import uuid
 from pathlib import Path
-from typing import AsyncGenerator
 
 import pytest
 
@@ -181,12 +180,22 @@ def mcp_app():
 
 
 @pytest.fixture
-async def mcp_client(mcp_app) -> AsyncGenerator[ClientSession, None]:
-    """Connected MCP client session for tool calls."""
-    async with create_connected_server_and_client_session(
+def mcp_session(mcp_app):
+    """Factory for connected MCP client sessions.
+
+    The anyio cancel scope of ``create_connected_server_and_client_session``
+    must be entered AND exited within a single task. pytest-asyncio runs
+    fixture setup, the test body, and fixture teardown in separate tasks, so
+    an async generator fixture cannot hold the context across the yield
+    (teardown fails with "Attempted to exit cancel scope in a different
+    task"). Tests therefore do:
+
+        async with mcp_session() as mcp_client:
+            await mcp_client.call_tool(...)
+    """
+    return lambda: create_connected_server_and_client_session(
         mcp_app, raise_exceptions=True
-    ) as session:
-        yield session
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -196,25 +205,27 @@ async def mcp_client(mcp_app) -> AsyncGenerator[ClientSession, None]:
 class TestListCollections:
     """list_collections tool."""
 
-    async def test_returns_collections(self, mcp_client: ClientSession, indexed_collection):
-        """Returns at least the indexed collection."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool("list_collections", {})
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert isinstance(data, list)
-        names = [c["name"] for c in data]
-        assert collection in names
+    async def test_returns_collections(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Returns at least the indexed collection."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool("list_collections", {})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert isinstance(data, list)
+            names = [c["name"] for c in data]
+            assert collection in names
 
-    async def test_collection_has_fields(self, mcp_client: ClientSession, indexed_collection):
-        """Each collection has required fields."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool("list_collections", {})
-        data = json.loads(result.content[0].text)
-        coll = next(c for c in data if c["name"] == collection)
-        assert "name" in coll
-        assert "source_folders" in coll
-        assert "description" in coll
+    async def test_collection_has_fields(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Each collection has required fields."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool("list_collections", {})
+            data = json.loads(result.content[0].text)
+            coll = next(c for c in data if c["name"] == collection)
+            assert "name" in coll
+            assert "source_folders" in coll
+            assert "description" in coll
 
 
 # ---------------------------------------------------------------------------
@@ -224,22 +235,24 @@ class TestListCollections:
 class TestGetStats:
     """get_stats tool."""
 
-    async def test_returns_stats(self, mcp_client: ClientSession, indexed_collection):
-        """Returns valid statistics after indexing."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool("get_stats", {"collection": collection})
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert data["unique_documents"] >= 3
-        assert data["total_chunks"] >= 3
+    async def test_returns_stats(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Returns valid statistics after indexing."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool("get_stats", {"collection": collection})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["unique_documents"] >= 3
+            assert data["total_chunks"] >= 3
 
-    async def test_nonexistent_collection(self, mcp_client: ClientSession):
-        """Nonexistent collection returns empty stats (Qdrant auto-creates)."""
-        result = await mcp_client.call_tool("get_stats", {"collection": "no_such_collection_xyz"})
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert data["unique_documents"] == 0
-        assert data["total_chunks"] == 0
+    async def test_nonexistent_collection(self, mcp_session):
+        async with mcp_session() as mcp_client:
+            """Nonexistent collection returns empty stats (Qdrant auto-creates)."""
+            result = await mcp_client.call_tool("get_stats", {"collection": "no_such_collection_xyz"})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["unique_documents"] == 0
+            assert data["total_chunks"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -249,34 +262,37 @@ class TestGetStats:
 class TestListDocuments:
     """list_documents tool."""
 
-    async def test_returns_documents(self, mcp_client: ClientSession, indexed_collection):
-        """Returns indexed documents."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool("list_documents", {"collection": collection})
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert isinstance(data, list)
-        assert len(data) >= 3
+    async def test_returns_documents(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Returns indexed documents."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool("list_documents", {"collection": collection})
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert isinstance(data, list)
+            assert len(data) >= 3
 
-    async def test_document_has_fields(self, mcp_client: ClientSession, indexed_collection):
-        """Each document has required fields."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool("list_documents", {"collection": collection})
-        data = json.loads(result.content[0].text)
-        doc = data[0]
-        assert "file_path" in doc
-        assert "title" in doc
-        assert "chunks" in doc
+    async def test_document_has_fields(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Each document has required fields."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool("list_documents", {"collection": collection})
+            data = json.loads(result.content[0].text)
+            doc = data[0]
+            assert "file_path" in doc
+            assert "title" in doc
+            assert "chunks" in doc
 
-    async def test_filter_by_title(self, mcp_client: ClientSession, indexed_collection):
-        """Filter by title substring."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "list_documents", {"collection": collection, "query": "doc_1"}
-        )
-        data = json.loads(result.content[0].text)
-        assert len(data) >= 1
-        assert any("doc_1" in d["title"] for d in data)
+    async def test_filter_by_title(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Filter by title substring."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "list_documents", {"collection": collection, "query": "doc_1"}
+            )
+            data = json.loads(result.content[0].text)
+            assert len(data) >= 1
+            assert any("doc_1" in d["title"] for d in data)
 
 
 # ---------------------------------------------------------------------------
@@ -286,127 +302,135 @@ class TestListDocuments:
 class TestSearch:
     """search tool — hybrid, semantic, keyword modes."""
 
-    async def test_hybrid_returns_results(self, mcp_client: ClientSession, indexed_collection):
-        """Hybrid search returns results with scores."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "search",
-            {"query": "neural networks", "collection": collection, "mode": "hybrid"},
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert isinstance(data, list)
-        assert len(data) >= 1
-        r = data[0]
-        assert "doc_id" in r
-        assert "title" in r
-        assert "text" in r
-        assert "score" in r
-        assert r["score"] > 0
+    async def test_hybrid_returns_results(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Hybrid search returns results with scores."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "search",
+                {"query": "neural networks", "collection": collection, "mode": "hybrid"},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert isinstance(data, list)
+            assert len(data) >= 1
+            r = data[0]
+            assert "doc_id" in r
+            assert "title" in r
+            assert "text" in r
+            assert "score" in r
+            assert r["score"] > 0
 
-    async def test_semantic_mode(self, mcp_client: ClientSession, indexed_collection):
-        """Semantic-only mode returns results with source=semantic."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "search",
-            {"query": "deep learning", "collection": collection, "mode": "semantic"},
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert len(data) >= 1
-        assert data[0]["source"] == "semantic"
+    async def test_semantic_mode(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Semantic-only mode returns results with source=semantic."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "search",
+                {"query": "deep learning", "collection": collection, "mode": "semantic"},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert len(data) >= 1
+            assert data[0]["source"] == "semantic"
 
-    async def test_keyword_mode(self, mcp_client: ClientSession, indexed_collection):
-        """Keyword-only mode returns results with source=keyword."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "search",
-            {"query": "transformer", "collection": collection, "mode": "keyword"},
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert len(data) >= 1
-        assert data[0]["source"] == "keyword"
+    async def test_keyword_mode(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Keyword-only mode returns results with source=keyword."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "search",
+                {"query": "transformer", "collection": collection, "mode": "keyword"},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert len(data) >= 1
+            assert data[0]["source"] == "keyword"
 
-    async def test_search_content_full_text(self, mcp_client: ClientSession, indexed_collection):
-        """content=full_text returns reconstructed multi-chunk text."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "search",
-            {
-                "query": "neural networks",
-                "collection": collection,
-                "mode": "hybrid",
-                "content": "full_text",
-            },
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert len(data) >= 1
-        # Full text should be longer than a single snippet
-        assert len(data[0]["text"]) > 100
+    async def test_search_content_full_text(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """content=full_text returns reconstructed multi-chunk text."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "search",
+                {
+                    "query": "neural networks",
+                    "collection": collection,
+                    "mode": "hybrid",
+                    "content": "full_text",
+                },
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert len(data) >= 1
+            # Full text should be longer than a single snippet
+            assert len(data[0]["text"]) > 100
 
-    async def test_search_content_metadata_only(self, mcp_client: ClientSession, indexed_collection):
-        """content=metadata_only returns no text field."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "search",
-            {
-                "query": "neural networks",
-                "collection": collection,
-                "mode": "hybrid",
-                "content": "metadata_only",
-            },
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert len(data) >= 1
-        # text should be empty or absent
-        r = data[0]
-        assert r.get("text", "") == "" or "text" not in r
+    async def test_search_content_metadata_only(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """content=metadata_only returns no text field."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "search",
+                {
+                    "query": "neural networks",
+                    "collection": collection,
+                    "mode": "hybrid",
+                    "content": "metadata_only",
+                },
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert len(data) >= 1
+            # text should be empty or absent
+            r = data[0]
+            assert r.get("text", "") == "" or "text" not in r
 
-    async def test_search_empty_results(self, mcp_client: ClientSession, indexed_collection):
-        """Query that matches nothing returns empty list."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "search",
-            {"query": "xyzzy_no_match_at_all_12345", "collection": collection, "mode": "keyword"},
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert data == []
+    async def test_search_empty_results(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Query that matches nothing returns empty list."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "search",
+                {"query": "xyzzy_no_match_at_all_12345", "collection": collection, "mode": "keyword"},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data == []
 
-    async def test_search_with_filter(self, mcp_client: ClientSession, indexed_collection):
-        """Metadata filter narrows results."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "search",
-            {
-                "query": "machine learning",
-                "collection": collection,
-                "mode": "keyword",
-                "filter": {"publication_year": 2024},
-            },
-        )
-        # Should either return filtered results or empty — but not error
-        assert not result.isError
+    async def test_search_with_filter(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Metadata filter narrows results."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "search",
+                {
+                    "query": "machine learning",
+                    "collection": collection,
+                    "mode": "keyword",
+                    "filter": {"publication_year": 2024},
+                },
+            )
+            # Should either return filtered results or empty — but not error
+            assert not result.isError
 
-    async def test_search_pagination(self, mcp_client: ClientSession, indexed_collection):
-        """offset parameter works for pagination."""
-        collection, _ = indexed_collection
-        result1 = await mcp_client.call_tool(
-            "search",
-            {"query": "learning", "collection": collection, "mode": "keyword", "top_k": 2, "offset": 0},
-        )
-        result2 = await mcp_client.call_tool(
-            "search",
-            {"query": "learning", "collection": collection, "mode": "keyword", "top_k": 2, "offset": 2},
-        )
-        data1 = json.loads(result1.content[0].text)
-        data2 = json.loads(result2.content[0].text)
-        # Results should be different (or second page empty)
-        if data1 and data2:
-            assert data1[0]["doc_id"] != data2[0]["doc_id"]
+    async def test_search_pagination(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """offset parameter works for pagination."""
+            collection, _ = indexed_collection
+            result1 = await mcp_client.call_tool(
+                "search",
+                {"query": "learning", "collection": collection, "mode": "keyword", "top_k": 2, "offset": 0},
+            )
+            result2 = await mcp_client.call_tool(
+                "search",
+                {"query": "learning", "collection": collection, "mode": "keyword", "top_k": 2, "offset": 2},
+            )
+            data1 = json.loads(result1.content[0].text)
+            data2 = json.loads(result2.content[0].text)
+            # Results should be different (or second page empty)
+            if data1 and data2:
+                assert data1[0]["doc_id"] != data2[0]["doc_id"]
 
 
 # ---------------------------------------------------------------------------
@@ -416,57 +440,61 @@ class TestSearch:
 class TestGetDocument:
     """get_document tool."""
 
-    async def test_returns_full_text(self, mcp_client: ClientSession, indexed_collection):
-        """Returns reconstructed text by doc_id."""
-        collection, _ = indexed_collection
-        doc_id = _get_doc_id(collection, "doc_0")
-        result = await mcp_client.call_tool(
-            "get_document", {"doc_id": doc_id, "collection": collection}
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert data["doc_id"] == doc_id
-        assert len(data["text"]) > 50
-        assert data["chunks"] >= 1
+    async def test_returns_full_text(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Returns reconstructed text by doc_id."""
+            collection, _ = indexed_collection
+            doc_id = _get_doc_id(collection, "doc_0")
+            result = await mcp_client.call_tool(
+                "get_document", {"doc_id": doc_id, "collection": collection}
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["doc_id"] == doc_id
+            assert len(data["text"]) > 50
+            assert data["chunks"] >= 1
 
-    async def test_as_file_reads_disk(self, mcp_client: ClientSession, indexed_collection):
-        """as_file=true reads the original .txt file from disk."""
-        collection, file_paths = indexed_collection
-        doc_id = _get_doc_id(collection, "doc_0")
-        result = await mcp_client.call_tool(
-            "get_document",
-            {"doc_id": doc_id, "collection": collection, "as_file": True},
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        # The file should exist on disk and be readable
-        assert data.get("exists", True) is True
-        assert "file_contents" in data
-        assert len(data["file_contents"]) > 50
+    async def test_as_file_reads_disk(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """as_file=true reads the original .txt file from disk."""
+            collection, file_paths = indexed_collection
+            doc_id = _get_doc_id(collection, "doc_0")
+            result = await mcp_client.call_tool(
+                "get_document",
+                {"doc_id": doc_id, "collection": collection, "as_file": True},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            # The file should exist on disk and be readable
+            assert data.get("exists", True) is True
+            assert "file_contents" in data
+            assert len(data["file_contents"]) > 50
 
-    async def test_as_file_missing(self, mcp_client: ClientSession, indexed_collection):
-        """as_file=true with deleted file returns exists=false."""
-        collection, file_paths = indexed_collection
-        doc_id = _get_doc_id(collection, "doc_0")
-        # Delete the file from disk
-        os.unlink(file_paths[0])
-        result = await mcp_client.call_tool(
-            "get_document",
-            {"doc_id": doc_id, "collection": collection, "as_file": True},
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert data.get("exists") is False
+    async def test_as_file_missing(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """as_file=true with deleted file returns exists=false."""
+            collection, file_paths = indexed_collection
+            doc_id = _get_doc_id(collection, "doc_0")
+            # Delete the file from disk
+            os.unlink(file_paths[0])
+            result = await mcp_client.call_tool(
+                "get_document",
+                {"doc_id": doc_id, "collection": collection, "as_file": True},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data.get("exists") is False
 
-    async def test_nonexistent_doc(self, mcp_client: ClientSession, indexed_collection):
-        """Error for nonexistent doc_id."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "get_document", {"doc_id": "no_such_doc_xyz", "collection": collection}
-        )
-        data = json.loads(result.content[0].text)
-        assert "error" in data
-        assert "not found" in data["error"]
+    async def test_nonexistent_doc(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Error for nonexistent doc_id."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "get_document", {"doc_id": "no_such_doc_xyz", "collection": collection}
+            )
+            data = json.loads(result.content[0].text)
+            assert "error" in data
+            assert "not found" in data["error"]
 
 
 # ---------------------------------------------------------------------------
@@ -476,52 +504,56 @@ class TestGetDocument:
 class TestGetFilePath:
     """get_file_path tool."""
 
-    async def test_returns_path(self, mcp_client: ClientSession, indexed_collection):
-        """Returns file path by doc_id."""
-        collection, _ = indexed_collection
-        doc_id = _get_doc_id(collection, "doc_0")
-        result = await mcp_client.call_tool(
-            "get_file_path", {"doc_id": doc_id, "collection": collection}
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert data["doc_id"] == doc_id
-        assert "file_path" in data
-        assert data["exists"] is True
+    async def test_returns_path(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Returns file path by doc_id."""
+            collection, _ = indexed_collection
+            doc_id = _get_doc_id(collection, "doc_0")
+            result = await mcp_client.call_tool(
+                "get_file_path", {"doc_id": doc_id, "collection": collection}
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["doc_id"] == doc_id
+            assert "file_path" in data
+            assert data["exists"] is True
 
-    async def test_read_file(self, mcp_client: ClientSession, indexed_collection):
-        """read_file=true returns file contents."""
-        collection, _ = indexed_collection
-        doc_id = _get_doc_id(collection, "doc_0")
-        result = await mcp_client.call_tool(
-            "get_file_path",
-            {"doc_id": doc_id, "collection": collection, "read_file": True},
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert "file_contents" in data
-        assert len(data["file_contents"]) > 50
+    async def test_read_file(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """read_file=true returns file contents."""
+            collection, _ = indexed_collection
+            doc_id = _get_doc_id(collection, "doc_0")
+            result = await mcp_client.call_tool(
+                "get_file_path",
+                {"doc_id": doc_id, "collection": collection, "read_file": True},
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert "file_contents" in data
+            assert len(data["file_contents"]) > 50
 
-    async def test_missing_file(self, mcp_client: ClientSession, indexed_collection):
-        """Deleted file returns exists=false."""
-        collection, file_paths = indexed_collection
-        doc_id = _get_doc_id(collection, "doc_0")
-        os.unlink(file_paths[0])
-        result = await mcp_client.call_tool(
-            "get_file_path", {"doc_id": doc_id, "collection": collection}
-        )
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert data["exists"] is False
+    async def test_missing_file(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Deleted file returns exists=false."""
+            collection, file_paths = indexed_collection
+            doc_id = _get_doc_id(collection, "doc_0")
+            os.unlink(file_paths[0])
+            result = await mcp_client.call_tool(
+                "get_file_path", {"doc_id": doc_id, "collection": collection}
+            )
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert data["exists"] is False
 
-    async def test_nonexistent_doc(self, mcp_client: ClientSession, indexed_collection):
-        """Error for nonexistent doc_id."""
-        collection, _ = indexed_collection
-        result = await mcp_client.call_tool(
-            "get_file_path", {"doc_id": "no_such_doc_xyz", "collection": collection}
-        )
-        data = json.loads(result.content[0].text)
-        assert "error" in data
+    async def test_nonexistent_doc(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Error for nonexistent doc_id."""
+            collection, _ = indexed_collection
+            result = await mcp_client.call_tool(
+                "get_file_path", {"doc_id": "no_such_doc_xyz", "collection": collection}
+            )
+            data = json.loads(result.content[0].text)
+            assert "error" in data
 
 
 # ---------------------------------------------------------------------------
@@ -531,24 +563,25 @@ class TestGetFilePath:
 class TestGetContext:
     """get_context tool."""
 
-    async def test_returns_surrounding_chunks(self, mcp_client: ClientSession, indexed_collection):
-        """Returns surrounding chunks from same document."""
-        collection, _ = indexed_collection
-        doc_id = _get_doc_id(collection, "doc_0")
-        # First get the document to find a chunk_id
-        doc_result = await mcp_client.call_tool(
-            "get_document", {"doc_id": doc_id, "collection": collection}
-        )
-        doc_data = json.loads(doc_result.content[0].text)
-        # Use doc_id as chunk_id since we don't expose chunk_ids directly
-        # For now, just verify the tool works with the doc_id
-        result = await mcp_client.call_tool(
-            "get_context",
-            {"doc_id": doc_id, "chunk_id": f"{doc_id}_chunk_0", "collection": collection},
-        )
-        # Should succeed (may return just the one chunk if chunk_id isn't found)
-        assert not result.isError
-        data = json.loads(result.content[0].text)
-        assert isinstance(data, dict)
-        assert "chunks" in data
-        assert len(data["chunks"]) >= 1
+    async def test_returns_surrounding_chunks(self, mcp_session, indexed_collection):
+        async with mcp_session() as mcp_client:
+            """Returns surrounding chunks from same document."""
+            collection, _ = indexed_collection
+            doc_id = _get_doc_id(collection, "doc_0")
+            # First get the document to find a chunk_id
+            doc_result = await mcp_client.call_tool(
+                "get_document", {"doc_id": doc_id, "collection": collection}
+            )
+            doc_data = json.loads(doc_result.content[0].text)
+            # Use doc_id as chunk_id since we don't expose chunk_ids directly
+            # For now, just verify the tool works with the doc_id
+            result = await mcp_client.call_tool(
+                "get_context",
+                {"doc_id": doc_id, "chunk_id": f"{doc_id}_chunk_0", "collection": collection},
+            )
+            # Should succeed (may return just the one chunk if chunk_id isn't found)
+            assert not result.isError
+            data = json.loads(result.content[0].text)
+            assert isinstance(data, dict)
+            assert "chunks" in data
+            assert len(data["chunks"]) >= 1
