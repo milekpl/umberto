@@ -1,0 +1,150 @@
+"""
+Tests for TantivySearch (src/services/keyword_search.py).
+
+This module previously had ZERO direct tests.  Two groups:
+- TestTantivySmoke  : basic index/add/search round-trip against a real temp
+  index (fixture verification).
+- TestDeletion      : R1 from CODE_REVIEW.md — deletion by doc_id/chunk_id must
+  ACTUALLY delete.  With the legacy all-text schema, delete_documents_by_term on
+  multi-token IDs silently deletes nothing, so re-indexing duplicates chunks.
+
+Tantivy API quirks these tests account for (verified against tantivy 0.25.1):
+- `searcher.num_docs` can be stale right after a commit; always `index.reload()`
+  first when asserting counts.
+- `delete_documents_by_term` returns an unreliable count on the Python binding;
+  assert `> 0` and verify state via search instead of the exact number.
+"""
+
+import pytest
+
+pytest.importorskip("tantivy")
+
+from src.services.keyword_search import TantivySearch, TantivyResult  # noqa: E402
+
+
+def _doc(doc_id="doc_abc123def456", chunk_id=None, text="quantum coherence in superconductors", **kw):
+    chunk_id = chunk_id or f"{doc_id}_chunk_0"
+    base = {
+        "uuid": f"u-{doc_id}",
+        "doc_id": doc_id,
+        "chunk_id": chunk_id,
+        "file_path": f"/corpus/{doc_id}.txt",
+        "title": "A Study of Quantum Effects",
+        "text": text,
+        "metadata": {},
+    }
+    base.update(kw)
+    return base
+
+
+def _searcher(tantivy_search: TantivySearch):
+    tantivy_search._index.reload()
+    return tantivy_search._index.searcher()
+
+
+# ---------------------------------------------------------------------------
+# M0.3 — smoke / fixture verification (green against current code)
+# ---------------------------------------------------------------------------
+class TestTantivySmoke:
+    def test_add_and_search_roundtrip(self, temp_tantivy_dir):
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        added = ts.add_documents([_doc(text="quantum coherence in superconductors")])
+        assert added == 1
+
+        results = ts.search("quantum", limit=5)
+        assert len(results) == 1
+        assert results[0].doc_id == "doc_abc123def456"
+        assert results[0].chunk_id  # stored field returned
+
+    def test_get_stats_reports_count(self, temp_tantivy_dir):
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        ts.add_documents([_doc(), _doc(doc_id="doc_second", text="different content entirely")])
+        stats = ts.get_stats()
+        assert stats["document_count"] == 2
+        assert stats["backend"] == "tantivy"
+
+
+# ---------------------------------------------------------------------------
+# R1 (CODE_REVIEW.md 2.1) — deletion must actually delete (RED against legacy
+# all-text schema: delete_documents_by_term on tokenized multi-token IDs is a
+# silent no-op)
+# ---------------------------------------------------------------------------
+class TestDeletion:
+    def test_readd_same_chunk_id_does_not_duplicate(self, temp_tantivy_dir):
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        ts.add_documents([_doc(text="original version of the text")])
+        # Re-index the same chunk with changed content.
+        ts.add_documents([_doc(text="completely rewritten version")])
+
+        searcher = _searcher(ts)
+        assert searcher.num_docs == 1, "re-indexing a chunk must not leave the stale copy behind"
+        results = ts.search("rewritten", limit=5)
+        assert len(results) == 1
+
+    def test_delete_by_doc_id_removes_all_chunks(self, temp_tantivy_dir):
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        doc = "doc_a1b2c3d4e5f6"
+        ts.add_documents([
+            _doc(doc_id=doc, chunk_id=f"{doc}_chunk_0", text="alpha chunk content"),
+            _doc(doc_id=doc, chunk_id=f"{doc}_chunk_1", text="beta chunk content"),
+            _doc(doc_id=doc, chunk_id=f"{doc}_chunk_2", text="gamma chunk content"),
+        ])
+        assert _searcher(ts).num_docs == 3
+
+        deleted = ts.delete_by_doc_id(doc)
+        assert deleted > 0
+
+        searcher = _searcher(ts)
+        assert searcher.num_docs == 0, f"delete_by_doc_id left {searcher.num_docs} chunks behind"
+        assert ts.search("alpha", limit=5) == []
+        assert ts.search("beta", limit=5) == []
+        assert ts.search("gamma", limit=5) == []
+
+    def test_delete_by_doc_id_is_exact_not_prefix(self, temp_tantivy_dir):
+        """doc_a and doc_a_11 are different documents — deleting one keeps the other."""
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        ts.add_documents([
+            _doc(doc_id="doc_a", chunk_id="doc_a_chunk_0", text="first document words"),
+            _doc(doc_id="doc_a_11", chunk_id="doc_a_11_chunk_0", text="second document words"),
+        ])
+
+        ts.delete_by_doc_id("doc_a")
+
+        assert ts.search("first", limit=5) == []
+        results = ts.search("second", limit=5)
+        assert len(results) == 1
+        assert results[0].doc_id == "doc_a_11"
+
+    def test_delete_by_chunks_removes_exactly_listed(self, temp_tantivy_dir):
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        ts.add_documents([
+            _doc(doc_id="doc_x", chunk_id="doc_x_chunk_0", text="one two three"),
+            _doc(doc_id="doc_x", chunk_id="doc_x_chunk_1", text="four five six"),
+        ])
+
+        deleted = ts._delete_by_chunks(["doc_x_chunk_0"])
+        assert deleted > 0
+
+        assert ts.search("one", limit=5) == []
+        results = ts.search("four", limit=5)
+        assert len(results) == 1
+
+
+# ---------------------------------------------------------------------------
+# R1 — structured metadata field types
+# ---------------------------------------------------------------------------
+class TestMetadataFields:
+    def test_publication_year_is_integer_field(self, temp_tantivy_dir):
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        ts.add_documents([
+            _doc(doc_id="doc_y2024", text="modern paper text", publication_year=2024),
+            _doc(doc_id="doc_y1999", text="older paper text", publication_year="1999"),  # str input must be coerced
+        ])
+        results = ts.search("modern", limit=5)
+        assert len(results) == 1
+
+        searcher = _searcher(ts)
+        hit_docs = [searcher.doc(a) for _, a in searcher.search(ts._index.parse_query("modern"), limit=5).hits]
+        assert hit_docs, "expected a hit for 'modern'"
+        year = hit_docs[0].get_first("publication_year")
+        assert year == 2024, f"publication_year should be stored as int, got {type(year).__name__}: {year!r}"

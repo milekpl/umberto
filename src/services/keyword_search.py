@@ -26,6 +26,20 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TANTIVY_DIR = str(_TANTIVY_BASE_DIR)
 
+# Bump when the schema changes in a way old indices can't use.  On mismatch the
+# index dir is wiped and rebuilt from scratch (the keyword index is derived
+# data; `umberto rebuild-keyword` / the worker re-creates it from Qdrant).
+INDEX_SCHEMA_VERSION = 2
+_SCHEMA_MARKER = ".umberto_schema_version"
+
+
+def _coerce_year(value) -> int:
+    """publication_year is an integer field; coerce int/str input safely."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
 
 @dataclass
 class TantivyResult:
@@ -70,26 +84,37 @@ class TantivySearch:
         self._init_tantivy()
 
     def _init_tantivy(self) -> None:
-        """Initialize Tantivy index and schema."""
+        """Initialize Tantivy index and schema.
+
+        Schema design (CODE_REVIEW.md 2.1):
+        - ID-ish fields (uuid, doc_id, chunk_id, file_path, doi, journal,
+          journal_abbrev, authors, keywords, metadata) use the built-in `raw`
+          tokenizer: the whole value is ONE term.  This makes
+          `delete_documents_by_term` / `parse_query("k:v")` work as exact-match
+          operations on values like `doc_a1b2c3d4e5f6_chunk_0`.
+        - `publication_year` is a real integer field.
+        - `title` / `text` / `article_title` stay default-tokenized for full-text
+          search.
+        """
         try:
             import tantivy
 
-            # Build schema with chunk_id as unique key for deduplication
+            # Build schema — see docstring for the field-type rationale.
             schema_builder = tantivy.SchemaBuilder()
-            schema_builder.add_text_field("uuid", stored=True)
-            schema_builder.add_text_field("doc_id", stored=True)
-            schema_builder.add_text_field("chunk_id", stored=True)  # Used as unique key
-            schema_builder.add_text_field("file_path", stored=True)
+            schema_builder.add_text_field("uuid", stored=True, tokenizer_name="raw")
+            schema_builder.add_text_field("doc_id", stored=True, tokenizer_name="raw")
+            schema_builder.add_text_field("chunk_id", stored=True, tokenizer_name="raw")  # Unique key
+            schema_builder.add_text_field("file_path", stored=True, tokenizer_name="raw")
             schema_builder.add_text_field("title", stored=True)
             schema_builder.add_text_field("text", stored=True)
-            schema_builder.add_text_field("metadata", stored=True)
-            # Structured metadata fields for filtering
-            schema_builder.add_text_field("doi", stored=True)
-            schema_builder.add_text_field("journal", stored=True)
-            schema_builder.add_text_field("journal_abbrev", stored=True)
-            schema_builder.add_text_field("authors", stored=True)
-            schema_builder.add_text_field("keywords", stored=True)
-            schema_builder.add_text_field("publication_year", stored=True)
+            schema_builder.add_text_field("metadata", stored=True, tokenizer_name="raw")
+            # Structured metadata fields
+            schema_builder.add_text_field("doi", stored=True, tokenizer_name="raw")
+            schema_builder.add_text_field("journal", stored=True, tokenizer_name="raw")
+            schema_builder.add_text_field("journal_abbrev", stored=True, tokenizer_name="raw")
+            schema_builder.add_text_field("authors", stored=True, tokenizer_name="raw")
+            schema_builder.add_text_field("keywords", stored=True, tokenizer_name="raw")
+            schema_builder.add_integer_field("publication_year", stored=True)
             schema_builder.add_text_field("article_title", stored=True)
 
             self._schema = schema_builder.build()
@@ -97,19 +122,40 @@ class TantivySearch:
             # Use chunk_id as unique key for upsert behavior
             self._unique_key = "chunk_id"
 
-            # Create or open index — handle schema mismatch gracefully.
-            # Tantivy schema is baked at index creation time.  If the index
-            # has an older schema (no metadata fields) it still works for
-            # text search — just without metadata filtering.  Users who want
-            # the full schema can run `rebuild-keyword`.
+            # Schema is baked at index-creation time.  If an existing index was
+            # built with an older (all-text) schema, delete-terms on IDs are
+            # broken — wipe and start fresh rather than serve a corrupt index.
+            if self.index_dir.exists() and any(self.index_dir.iterdir()):
+                marker = self.index_dir / _SCHEMA_MARKER
+                stored_version = None
+                if marker.exists():
+                    try:
+                        stored_version = int(marker.read_text(encoding="utf-8").strip())
+                    except (ValueError, OSError):
+                        stored_version = None
+                if stored_version != INDEX_SCHEMA_VERSION:
+                    logger.warning(
+                        "Tantivy index at %s has schema version %s (need %s); "
+                        "wiping and rebuilding the keyword index.",
+                        self.index_dir, stored_version, INDEX_SCHEMA_VERSION,
+                    )
+                    shutil.rmtree(self.index_dir, ignore_errors=True)
+                    self.index_dir.mkdir(parents=True, exist_ok=True)
+
             if self.index_dir.exists() and any(self.index_dir.iterdir()):
                 try:
                     self._index = tantivy.Index.open(path=str(self.index_dir))
                 except Exception:
                     logger.warning("Could not open existing Tantivy index; creating fresh.")
+                    shutil.rmtree(self.index_dir, ignore_errors=True)
+                    self.index_dir.mkdir(parents=True, exist_ok=True)
                     self._index = tantivy.Index(self._schema, path=str(self.index_dir))
             else:
                 self._index = tantivy.Index(self._schema, path=str(self.index_dir))
+
+            (self.index_dir / _SCHEMA_MARKER).write_text(
+                str(INDEX_SCHEMA_VERSION), encoding="utf-8"
+            )
 
             self._tantivy = tantivy
             logger.info(f"Tantivy initialized with index at {self.index_dir}")
@@ -177,7 +223,7 @@ class TantivySearch:
                     journal_abbrev=doc.get("journal_abbrev", ""),
                     authors=TantivySearch._list_to_text(doc.get("authors", [])),
                     keywords=TantivySearch._list_to_text(doc.get("keywords", [])),
-                    publication_year=str(doc.get("publication_year", "")),
+                    publication_year=_coerce_year(doc.get("publication_year", "")),
                     article_title=doc.get("article_title", ""),
                 )
 
@@ -248,7 +294,7 @@ class TantivySearch:
                             m_title = doc.get("article_title", "")
                             m_authors = TantivySearch._list_to_text(doc.get("authors", []))
                             m_keywords = TantivySearch._list_to_text(doc.get("keywords", []))
-                            m_year = str(doc.get("publication_year", ""))
+                            m_year = _coerce_year(doc.get("publication_year", ""))
 
                         # Create Tantivy document using keyword arguments
                         tantivy_doc = self._tantivy.Document(
