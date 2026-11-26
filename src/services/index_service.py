@@ -16,6 +16,7 @@ Metadata:
 """
 
 import os
+import threading
 import uuid
 import hashlib
 import time
@@ -57,6 +58,13 @@ logger = logging.getLogger(__name__)
 INDEX_METADATA_FILE = "index_metadata.json"
 INDEX_METADATA_BACKUP_PREFIX = "index_metadata_backup_"
 INDEX_METADATA_BACKUP_KEEP = 5
+
+# R15: process-wide SentenceTransformer cache, keyed by (model_name, device).
+# Loading a model is the most expensive part of starting an index service
+# (weights download + GPU allocation); CLI/GUI/worker processes that build
+# multiple UnifiedIndexService instances must share one loaded model.
+_MODEL_CACHE: Dict[Tuple[str, str], Any] = {}
+_MODEL_CACHE_LOCK = threading.Lock()
 
 # Embedding dimensions for well-known models.
 # Used to initialise the Qdrant collection with the right vector size before the
@@ -387,6 +395,25 @@ class UnifiedIndexService:
                 self.embedding_device = "cuda" if torch.cuda.is_available() else "cpu"
 
             model_name = self.config.embedding_model
+            cache_key = (model_name, self.embedding_device)
+
+            # R15: reuse a model another service instance already loaded.
+            with _MODEL_CACHE_LOCK:
+                cached = _MODEL_CACHE.get(cache_key)
+            if cached is not None:
+                logger.info(
+                    f"Reusing cached embedding model: {model_name} "
+                    f"({self.embedding_device})"
+                )
+                self._use_sentence_transformers = True
+                self.embedding_model = cached
+                self.embedding_dim = cached.get_sentence_embedding_dimension()
+                if self.embedding_dim is None:
+                    self.embedding_dim = 1024  # Default for Jina v3
+                self._compute_optimal_batch_size()
+                self._embedding_initialized = True
+                return
+
             logger.info(f"Loading embedding model: {model_name}")
 
             # Set a download timeout so the process does not hang silently
@@ -416,6 +443,10 @@ class UnifiedIndexService:
 
             # Compute optimal batch size based on GPU memory
             self._compute_optimal_batch_size()
+
+            # R15: publish the freshly loaded model for other services.
+            with _MODEL_CACHE_LOCK:
+                _MODEL_CACHE[cache_key] = self.embedding_model
 
             self._embedding_initialized = True
 
