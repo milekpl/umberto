@@ -29,7 +29,12 @@ def _qdrant_client():
 
 
 def _collection_names(client) -> List[str]:
-    return [c.name for c in client.get_collections()]
+    resp = client.get_collections()
+    # qdrant-client returns a response object; .collections is the list of CollectionInfo
+    collections = getattr(resp, "collections", None)
+    if collections is None:  # older clients return the list directly
+        collections = resp
+    return [c.name for c in collections]
 
 
 # ---------------------------------------------------------------------------
