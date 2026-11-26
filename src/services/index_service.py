@@ -668,6 +668,18 @@ class UnifiedIndexService:
             results.append((file_path, title, 0, 0.0))
         return results
 
+    def find_doc_id_by_file_path(self, file_path: str) -> Optional[str]:
+        """Resolve the real doc_id for an exact file_path (R22).
+
+        The GUI Remove button needs the doc_id to call delete_document();
+        doc_ids are doc_{md5(path)[:12]} and cannot be derived from the
+        filename, so we ask Qdrant (filtered scroll on file_path).
+        """
+        if not self.qdrant:
+            return None
+        doc_ids = self.qdrant.get_doc_ids_for_file_path(file_path)
+        return doc_ids[0] if doc_ids else None
+
     def get_index_info(self) -> Dict[str, Any]:
         """Get information about the current index."""
         metadata = self._load_metadata()

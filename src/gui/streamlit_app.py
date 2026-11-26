@@ -299,6 +299,55 @@ def _file_exists(path: str) -> bool:
     return os.path.exists(path)
 
 
+def _open_file_path(file_path: str) -> None:
+    """Open a document with the OS default handler — no shell involved (R22).
+
+    The old code ran `subprocess.Popen(["start", "", file_path], shell=True)`,
+    which executed arbitrary commands for filenames containing & | etc.
+    """
+    import subprocess
+
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(file_path)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(
+                ["open", file_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            subprocess.Popen(
+                ["xdg-open", file_path],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except Exception:
+        pass  # caller shows feedback on failure
+
+
+@st.cache_resource
+def _get_lightweight_qdrant_client():
+    """Bare Qdrant client for point counts — no index service (R22).
+
+    The old fallback built a full UnifiedIndexService (which loads an
+    embedding model) just to call get_collection().
+    """
+    from qdrant_client import QdrantClient
+
+    import src.config as app_config
+
+    return QdrantClient(url=app_config.QDRANT_URL)
+
+
+def _qdrant_point_count(collection_name: str) -> int:
+    try:
+        info = _get_lightweight_qdrant_client().get_collection(collection_name)
+        return int(info.points_count or 0)
+    except Exception:
+        return 0
+
+
 def _extract_preview(file_path: str, max_chars: int = 5000) -> str:
     """Extract text from *file_path* for the preview pane.
 
@@ -827,6 +876,7 @@ with tab_search:
                         )
                         # Fill missing text from Tantivy
                         text_lookup: dict = {}
+                        text_lookup_score: dict = {}
                         if index_service.tantivy:
                             doc_ids = list({r.payload.get("doc_id", "") for r in qdrant_results if r.payload.get("doc_id")})
                             if doc_ids:
@@ -835,12 +885,14 @@ with tab_search:
                                     limit=len(doc_ids) * 100,
                                     doc_filter=doc_ids,
                                 )
-                                # Keep best snippet per doc_id
+                                # Keep best snippet per doc_id (R22: per-doc
+                                # score tracking — the old shared "_score"
+                                # sentinel let a later, lower-scoring hit
+                                # clobber a better snippet).
                                 for hit in tantivy_hits:
-                                    if hit.doc_id not in text_lookup or hit.score > text_lookup.get("_score", 0):
+                                    if hit.score > text_lookup_score.get(hit.doc_id, float("-inf")):
+                                        text_lookup_score[hit.doc_id] = hit.score
                                         text_lookup[hit.doc_id] = hit.text
-                                        text_lookup["_score"] = hit.score
-                                text_lookup.pop("_score", None)
                         results = [
                             SearchResult(
                                 doc_id=r.payload.get("doc_id", str(r.point_id)),
@@ -916,13 +968,7 @@ with tab_search:
                             col_open, col_fulltext = st.columns([1, 4])
                             with col_open:
                                 if st.button(_t("Open"), key=f"open_{i}"):
-                                    import subprocess
-                                    subprocess.Popen(
-                                        ["start", "", file_path],
-                                        shell=True,
-                                        stdout=subprocess.DEVNULL,
-                                        stderr=subprocess.DEVNULL,
-                                    )
+                                    _open_file_path(file_path)
                             with col_fulltext:
                                 if st.button(_t("Full text"), key=f"fulltext_btn_{i}"):
                                     st.session_state[f"show_fulltext_{i}"] = not st.session_state.get(f"show_fulltext_{i}", False)
@@ -1025,10 +1071,16 @@ with tab_documents:
 
                     if st.button(_t("Remove"), key=f"remove_{file_path}"):
                         try:
-                            doc_id = os.path.splitext(os.path.basename(file_path))[0]
-                            index_service.delete_document(doc_id)
-                            st.success(_t("Removed {title}", title=title))
-                            st.rerun()
+                            # R22: resolve the real doc_id (doc_{md5}) via a
+                            # filtered Qdrant scroll — the old basename guess
+                            # never matched, so Remove was a silent no-op.
+                            doc_id = index_service.find_doc_id_by_file_path(file_path)
+                            if not doc_id:
+                                st.error(_t("Failed to remove: {error}", error="document not found in vector index"))
+                            else:
+                                index_service.delete_document(doc_id)
+                                st.success(_t("Removed {title}", title=title))
+                                st.rerun()
                         except Exception as e:
                             st.error(_t("Failed to remove: {error}", error=e))
 
@@ -1077,11 +1129,11 @@ with tab_collections:
                     doc_count = len(_meta.get("indexed_files", []))
                     count_label = _t(" documents")
                 except FileNotFoundError:
-                    # No sidecar — query the already-cached index service for Qdrant's
-                    # own point count (chunks, not unique files, but better than 0).
-                    _svc = _get_index_service(col.name, embedding_model=col.embedding_model)
-                    _qinfo = _svc.qdrant.client.get_collection(col.name) if _svc.qdrant else None
-                    doc_count = int(_qinfo.points_count or 0) if _qinfo else 0
+                    # No sidecar — ask Qdrant directly for its point count
+                    # (chunks, not unique files, but better than 0) WITHOUT
+                    # building an index service (R22: that loaded a full
+                    # embedding model per collection just for a count).
+                    doc_count = _qdrant_point_count(col.name)
                     count_label = _t(" chunks")
             except Exception as e:
                 doc_count = 0

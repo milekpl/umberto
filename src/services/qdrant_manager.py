@@ -522,6 +522,38 @@ class QdrantManager:
 
         return results
 
+    def get_doc_ids_for_file_path(self, file_path: str) -> List[str]:
+        """Return the doc_ids of all chunks stored under an exact file_path.
+
+        Used by the GUI Remove button to resolve the real doc_id for a
+        document (R22: the old code guessed doc_id = basename without
+        extension, which never matches the real doc_{md5} id).
+
+        A filtered scroll on the (indexed) file_path field — cheap, no full
+        collection scan.
+        """
+        if not file_path:
+            return []
+
+        from qdrant_client.models import Filter, FieldCondition, MatchValue
+
+        points, _next = self.client.scroll(
+            collection_name=self.config.collection_name,
+            scroll_filter=Filter(
+                must=[
+                    FieldCondition(key="file_path", match=MatchValue(value=file_path))
+                ]
+            ),
+            limit=10_000,
+            with_payload=True,
+        )
+        doc_ids = []
+        for p in points:
+            did = (p.payload or {}).get("doc_id")
+            if did and did not in doc_ids:
+                doc_ids.append(did)
+        return doc_ids
+
     def delete_by_file_paths(self, file_paths: List[str]) -> int:
         """
         Delete all points whose file_path is in the given set — ONE RPC
