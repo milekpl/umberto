@@ -29,6 +29,10 @@ import sys
 
 logger = logging.getLogger(__name__)
 
+# R21: hard cap on file size — huge files used to be read fully into memory
+# (e.g. a 2 GB .txt) before any extraction attempt.
+MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024  # 100 MB
+
 
 @dataclass
 class ExtractedDocument:
@@ -598,6 +602,22 @@ class DocumentExtractor:
         """Extract text from any supported document format."""
         ext = Path(file_path).suffix.lower()
 
+        # R21: reject oversized files before reading them at all.
+        try:
+            size = os.path.getsize(file_path)
+        except OSError:
+            size = 0
+        if size > MAX_FILE_SIZE_BYTES:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=Path(file_path).stem,
+                text="",
+                metadata={"format": ext},
+                success=False,
+                error=(f"File too large: {size / 1024 / 1024:.1f} MB exceeds the "
+                       f"{MAX_FILE_SIZE_BYTES / 1024 / 1024:.0f} MB limit"),
+            )
+
         if ext not in self.SUPPORTED_FORMATS:
             return ExtractedDocument(
                 file_path=file_path,
@@ -643,6 +663,12 @@ class DocumentExtractor:
 
 # Global instance
 _document_extractor: Optional[DocumentExtractor] = None
+
+
+# R21: single source of truth for indexable extensions — derived from the
+# actual format classes so the CLI scanner (src/cli/commands.py) can no
+# longer drift out of sync with what DocumentExtractor can really parse.
+SUPPORTED_EXTENSIONS: frozenset = frozenset(DocumentExtractor.SUPPORTED_FORMAT_CLASSES.keys())
 
 
 def get_document_extractor() -> DocumentExtractor:

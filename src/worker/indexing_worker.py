@@ -445,8 +445,9 @@ def _build_index_config(collection_name: str) -> IndexConfig:
 
 def _get_supported_files(input_dir: str) -> List[str]:
     """Return sorted list of extractable files under *input_dir*."""
-    supported = {".pdf", ".docx", ".doc", ".epub", ".txt", ".md",
-                 ".html", ".htm", ".odt"}
+    # R21: shared single source of truth (what DocumentExtractor can parse).
+    from src.services.document_extractor import SUPPORTED_EXTENSIONS
+    supported = SUPPORTED_EXTENSIONS
     result = []
     for p in Path(input_dir).rglob("*"):
         if p.is_file() and p.suffix.lower() in supported:

@@ -19,6 +19,7 @@ if _src_path not in sys.path:
     sys.path.insert(0, _src_path)
 
 from src.services.index_service import UnifiedIndexService, IndexConfig
+from src.services.document_extractor import SUPPORTED_EXTENSIONS
 from src.models.checkpoint import CheckpointConfig, resolve_resume
 from src.config import LOGS_DIR as _LOGS_DIR
 
@@ -38,14 +39,14 @@ def setup_logging(verbose: bool = False) -> None:
 
 def get_supported_files(input_dir: str) -> list:
     """Get list of supported files from input directory."""
-    supported_extensions = {'.pdf', '.docx', '.doc', '.epub', '.txt', '.md', '.html', '.htm'}
+    # R21: use the extractor's own supported set (single source of truth).
     input_path = Path(input_dir)
 
     if not input_path.exists():
         raise ValueError(f"Input directory does not exist: {input_dir}")
 
     files = []
-    for ext in supported_extensions:
+    for ext in SUPPORTED_EXTENSIONS:
         files.extend(input_path.rglob(f"*{ext}"))
 
     return [str(f) for f in files]
