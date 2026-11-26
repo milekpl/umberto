@@ -55,6 +55,8 @@ logger = logging.getLogger(__name__)
 
 # Metadata file name
 INDEX_METADATA_FILE = "index_metadata.json"
+INDEX_METADATA_BACKUP_PREFIX = "index_metadata_backup_"
+INDEX_METADATA_BACKUP_KEEP = 5
 
 # Embedding dimensions for well-known models.
 # Used to initialise the Qdrant collection with the right vector size before the
@@ -479,11 +481,53 @@ class UnifiedIndexService:
         collection_dir.mkdir(parents=True, exist_ok=True)
         return collection_dir / INDEX_METADATA_FILE
 
+    def _backup_stamp(self) -> str:
+        return time.strftime("%Y%m%d_%H%M%S", time.localtime())
+
+    def _backup_sidecar(self, metadata_path: Path) -> None:
+        """R14: copy the current sidecar to a timestamped backup before a
+        save that removes tracked files (accidental mass-delete recovery).
+        Best-effort — a backup failure never breaks the save."""
+        try:
+            stamp = self._backup_stamp()
+            backup = metadata_path.with_name(
+                f"{INDEX_METADATA_BACKUP_PREFIX}{stamp}.json"
+            )
+            if not backup.exists():
+                backup.write_text(
+                    metadata_path.read_text(encoding="utf-8"), encoding="utf-8"
+                )
+            backups = sorted(
+                metadata_path.parent.glob(f"{INDEX_METADATA_BACKUP_PREFIX}*.json")
+            )
+            for old in backups[:-INDEX_METADATA_BACKUP_KEEP]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        except OSError as e:
+            logger.warning(f"Failed to back up index sidecar: {e}")
+
     def _save_metadata(self, indexed_files: Optional[set] = None) -> bool:
         """Save index metadata to sidecar JSON file."""
         try:
             metadata_path = self._get_metadata_path()
             metadata_path.parent.mkdir(parents=True, exist_ok=True)
+
+            # R14: if this save SHRINKS the tracked set (files removed),
+            # back up the current sidecar first so the removed entries can
+            # be recovered. Pure additions never back up.
+            if indexed_files is not None and metadata_path.exists():
+                try:
+                    old_files = set(
+                        json.loads(
+                            metadata_path.read_text(encoding="utf-8")
+                        ).get("indexed_files", [])
+                    )
+                except (OSError, json.JSONDecodeError):
+                    old_files = set()
+                if old_files and old_files - set(indexed_files):
+                    self._backup_sidecar(metadata_path)
 
             metadata = {
                 "version": "1.0",
