@@ -513,3 +513,79 @@ class TestDurableIndexingResult:
         result = DurableIndexingResult.from_dict(data)
         assert len(result.errors) == 1
         assert result.errors[0].error_type == "KeyError"
+
+
+class TestCheckpointDetailCap:
+    """Long runs must not grow the serialized checkpoint O(n) per file.
+
+    Totals live in IndexingStats; the per-document lists are diagnostic
+    detail. Without a cap, save_checkpoint rewrites an ever-larger JSON on
+    every commit -> O(n^2) I/O on long runs.
+    """
+
+    def _checkpoint(self):
+        from src.models.checkpoint import (
+            IndexingCheckpoint, IndexedDocumentInfo, FailedDocumentInfo,
+            IndexingStats,
+        )
+        return IndexingCheckpoint(
+            run_id="cap-run",
+            status="in_progress",
+            files_to_index=["a.txt"],
+            current_file_index=0,
+            stats=IndexingStats(),
+        )
+
+    @staticmethod
+    def _indexed(i):
+        from src.models.checkpoint import IndexedDocumentInfo
+        return IndexedDocumentInfo(
+            doc_id=f"doc-{i}", file_path=f"f{i}.txt", title="t",
+            chunk_count=1, indexed_at="2026-01-01T00:00:00", qdrant_point_ids=[],
+        )
+
+    @staticmethod
+    def _failed(i):
+        from src.models.checkpoint import FailedDocumentInfo
+        return FailedDocumentInfo(
+            file_path=f"bad{i}.txt", error_type="indexing",
+            error_message=f"boom {i}", error_traceback="",
+            attempted_at="2026-01-01T00:00:00",
+        )
+
+    def test_indexed_documents_capped_to_most_recent(self):
+        from src.models.checkpoint import IndexedDocumentInfo
+
+        cp = self._checkpoint()
+        for i in range(500):
+            cp.indexed_documents.append(self._indexed(i))
+        cp.stats.successful_files = 500
+        cp.prune_detail_lists()
+
+        assert len(cp.indexed_documents) == 200
+        # Most RECENT entries survive
+        assert cp.indexed_documents[-1].doc_id == "doc-499"
+        assert cp.indexed_documents[0].doc_id == "doc-300"
+        # Totals untouched
+        assert cp.stats.successful_files == 500
+
+    def test_failed_documents_capped_to_most_recent(self):
+        from src.models.checkpoint import FailedDocumentInfo
+
+        cp = self._checkpoint()
+        for i in range(60):
+            cp.failed_documents.append(self._failed(i))
+        cp.stats.failed_files = 60
+        cp.prune_detail_lists()
+
+        assert len(cp.failed_documents) == 50
+        assert cp.failed_documents[-1].error_message == "boom 59"
+        assert cp.stats.failed_files == 60
+
+    def test_small_checkpoints_untouched(self):
+        from src.models.checkpoint import IndexedDocumentInfo
+
+        cp = self._checkpoint()
+        cp.indexed_documents.append(self._indexed(1))
+        cp.prune_detail_lists()
+        assert len(cp.indexed_documents) == 1

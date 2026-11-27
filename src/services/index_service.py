@@ -2210,6 +2210,9 @@ class UnifiedIndexService:
             docs_since_checkpoint += 1
             checkpoint.current_file_index = i + 1
             checkpoint.last_updated_at = datetime.now().isoformat()
+            # Keep the serialized checkpoint bounded on long runs (O(n^2)
+            # save I/O otherwise); totals stay in checkpoint.stats.
+            checkpoint.prune_detail_lists()
 
             # Progress callback
             if progress_callback:

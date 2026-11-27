@@ -143,6 +143,14 @@ class IndexingStats:
         return cls(**data)
 
 
+# Cap for per-document detail lists persisted in a checkpoint. Totals live
+# in IndexingStats; these lists are diagnostic detail only. Without a cap,
+# save_checkpoint rewrites an ever-larger JSON on every commit -> O(n^2)
+# I/O on long runs.
+_INDEXED_DOC_DETAIL_KEEP = 200
+_FAILED_DOC_DETAIL_KEEP = 50
+
+
 @dataclass
 class IndexingCheckpoint:
     """Main checkpoint state for durable indexing."""
@@ -204,6 +212,18 @@ class IndexingCheckpoint:
         allowed = {f.name for f in fields(cls)}
         data = {k: v for k, v in data.items() if k in allowed}
         return cls(**data)
+
+    def prune_detail_lists(self) -> None:
+        """Bound the per-document detail lists so the checkpoint stays small.
+
+        Totals live in IndexingStats and are untouched; only the most recent
+        diagnostic entries are kept ("what happened last"). Called once per
+        file by the durable loop.
+        """
+        if len(self.indexed_documents) > _INDEXED_DOC_DETAIL_KEEP:
+            self.indexed_documents = self.indexed_documents[-_INDEXED_DOC_DETAIL_KEEP:]
+        if len(self.failed_documents) > _FAILED_DOC_DETAIL_KEEP:
+            self.failed_documents = self.failed_documents[-_FAILED_DOC_DETAIL_KEEP:]
 
 
 def normalize_dir(path: str) -> str:
