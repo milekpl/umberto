@@ -51,6 +51,24 @@ _SEARCH_MODE_OPTIONS: list[tuple[str, str]] = [
     ("fulltext", "Full-text Only"),
 ]
 _SEARCH_MODE_LABELS: dict[str, str] = dict(_SEARCH_MODE_OPTIONS)
+# GUI mode key -> UnifiedIndexService.search mode value.
+_GUI_TO_SEARCH_MODE: dict[str, str] = {
+    "hybrid": "hybrid",
+    "semantic": "semantic",
+    "fulltext": "keyword",
+}
+
+
+def _run_search(index_service, query: str, search_mode: str, top_k: int, offset: int):
+    """Route a GUI search through UnifiedIndexService.search.
+
+    Single code path for all modes: safe query construction, document-level
+    dedup, consistent pagination, snippet enrichment. (The old inline GUI
+    branches re-implemented this per backend — semantic had no doc dedup and
+    full-text passed the raw, unparsed user query straight to Tantivy.)
+    """
+    mode = _GUI_TO_SEARCH_MODE.get(search_mode, "hybrid")
+    return index_service.search(query, top_k=top_k, offset=offset, mode=mode)
 
 _LANG_OPTIONS: dict[str, str] = {
     "en": "English",
@@ -863,78 +881,11 @@ with tab_search:
             index_service = _collection_index_service(selected_collection)
 
             with st.spinner(_t("Searching...")):
-                if search_mode == "hybrid":
-                    results = index_service.search(query, top_k=_PAGE_SIZE, offset=offset)
-
-                elif search_mode == "semantic":
-                    if index_service.qdrant:
-                        from src.services.index_service import SearchResult
-                        qdrant_results = index_service.qdrant.search(
-                            query_vector=index_service._generate_embedding([query])[0].tolist(),
-                            limit=_PAGE_SIZE,
-                            offset=offset,
-                        )
-                        # Fill missing text from Tantivy
-                        text_lookup: dict = {}
-                        text_lookup_score: dict = {}
-                        if index_service.tantivy:
-                            doc_ids = list({r.payload.get("doc_id", "") for r in qdrant_results if r.payload.get("doc_id")})
-                            if doc_ids:
-                                tantivy_hits = index_service.tantivy.search(
-                                    query_str=query,
-                                    limit=len(doc_ids) * 100,
-                                    doc_filter=doc_ids,
-                                )
-                                # Keep best snippet per doc_id (R22: per-doc
-                                # score tracking — the old shared "_score"
-                                # sentinel let a later, lower-scoring hit
-                                # clobber a better snippet).
-                                for hit in tantivy_hits:
-                                    if hit.score > text_lookup_score.get(hit.doc_id, float("-inf")):
-                                        text_lookup_score[hit.doc_id] = hit.score
-                                        text_lookup[hit.doc_id] = hit.text
-                        results = [
-                            SearchResult(
-                                doc_id=r.payload.get("doc_id", str(r.point_id)),
-                                chunk_id=r.payload.get("chunk_id", ""),
-                                title=r.payload.get("title", "Unknown"),
-                                file_path=r.payload.get("file_path", ""),
-                                text=r.payload.get("text", "") or text_lookup.get(r.payload.get("doc_id", ""), ""),
-                                semantic_score=r.score,
-                                keyword_score=0.0,
-                                final_score=r.score,
-                                source="semantic",
-                            )
-                            for r in qdrant_results
-                        ]
-                    else:
-                        st.warning(_t("Qdrant not available"))
-                        results = []
-
-                else:  # Full-text Only
-                    if index_service.tantivy:
-                        from src.services.index_service import SearchResult
-                        whoosh_results = index_service.tantivy.search(
-                            query_str=query, limit=_PAGE_SIZE, offset=offset
-                        )
-                        max_kw = max((r.score for r in whoosh_results), default=1)
-                        results = [
-                            SearchResult(
-                                doc_id=r.doc_id,
-                                chunk_id="",
-                                title=r.title,
-                                file_path=r.file_path,
-                                text=r.text,
-                                semantic_score=0.0,
-                                keyword_score=r.score / max_kw,
-                                final_score=r.score / max_kw,
-                                source="keyword",
-                            )
-                            for r in whoosh_results
-                        ]
-                    else:
-                        st.warning(_t("Full-text index not available"))
-                        results = []
+                # Single code path for all modes (see _run_search): doc-level
+                # dedup, safe query building, consistent chunk pagination.
+                results = _run_search(
+                    index_service, query, search_mode, _PAGE_SIZE, offset
+                )
 
         except Exception as e:
             st.error(_t("Search error: {error}", error=e))

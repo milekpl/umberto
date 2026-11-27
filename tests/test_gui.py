@@ -83,6 +83,48 @@ def test_translation_formatting(monkeypatch):
     monkeypatch.setattr(streamlit_app, "_get_ui_language", lambda: "en")
     assert streamlit_app._t("Hello {name}", name="World") == "Hello World"
 
+
+class TestRunSearchRouting:
+    """The GUI must route ALL search modes through UnifiedIndexService.search.
+
+    The old inline branches re-implemented search per backend: semantic had
+    no doc-level dedup, full-text passed the raw (unparsed) user query
+    straight to Tantivy, and pagination counted chunks, not documents.
+    """
+
+    def _fake_service(self):
+        from unittest.mock import MagicMock
+
+        svc = MagicMock()
+        svc.search.return_value = []
+        return svc
+
+    def test_fulltext_maps_to_keyword(self):
+        svc = self._fake_service()
+        streamlit_app._run_search(svc, "my query", "fulltext", 20, 40)
+        kwargs = svc.search.call_args.kwargs
+        assert kwargs["mode"] == "keyword"
+        assert kwargs["top_k"] == 20
+        assert kwargs["offset"] == 40
+        assert svc.search.call_args.args[0] == "my query"
+
+    def test_hybrid_and_semantic_pass_through(self):
+        for gui_mode, service_mode in (("hybrid", "hybrid"), ("semantic", "semantic")):
+            svc = self._fake_service()
+            streamlit_app._run_search(svc, "q", gui_mode, 10, 0)
+            assert svc.search.call_args.kwargs["mode"] == service_mode
+
+    def test_unknown_mode_falls_back_to_hybrid(self):
+        svc = self._fake_service()
+        streamlit_app._run_search(svc, "q", "bogus", 10, 0)
+        assert svc.search.call_args.kwargs["mode"] == "hybrid"
+
+    def test_service_error_propagates(self):
+        svc = self._fake_service()
+        svc.search.side_effect = RuntimeError("Semantic search requires Qdrant")
+        with pytest.raises(RuntimeError, match="requires Qdrant"):
+            streamlit_app._run_search(svc, "q", "semantic", 10, 0)
+
 # Run tests with: pytest tests/test_gui.py -v --tb=short
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
