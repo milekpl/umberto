@@ -31,7 +31,10 @@ class TestCheckpointConfig:
         assert config.checkpoint_dir is None
         assert config.skip_errors is True
         assert config.max_retries == 1
-        assert config.sync_tantivy is True
+        # Normal indexing writes Tantivy incrementally per document, so the
+        # expensive full Qdrant->Tantivy resync is OFF by default (kept as an
+        # explicit repair option: CheckpointConfig(sync_tantivy=True)).
+        assert config.sync_tantivy is False
         assert config.error_log_path == str(LOGS_DIR)
         assert config.verbose is False
 

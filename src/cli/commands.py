@@ -643,15 +643,17 @@ def create_parser() -> argparse.ArgumentParser:
     index_parser.add_argument(
         '--sync-tantivy',
         action='store_true',
-        default=True,
+        default=False,
         dest='sync_tantivy',
-        help='Sync Tantivy after indexing (default: True)'
+        help='After indexing, run a FULL Qdrant->Tantivy resync (repair). '
+             'Off by default: indexing already writes Tantivy incrementally, '
+             'so the resync is only needed to repair a drifted index.'
     )
     index_parser.add_argument(
         '--no-sync-tantivy',
         action='store_false',
         dest='sync_tantivy',
-        help='Disable Tantivy sync after indexing'
+        help='(default) Do not run the full Tantivy resync after indexing'
     )
     index_parser.add_argument(
         '--verbose',

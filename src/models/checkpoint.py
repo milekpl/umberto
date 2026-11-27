@@ -26,7 +26,11 @@ class CheckpointConfig:
     checkpoint_dir: Optional[str] = None
     skip_errors: bool = True
     max_retries: int = 1
-    sync_tantivy: bool = True
+    # OFF by default: index_document writes Tantivy incrementally per
+    # document, so a final full Qdrant->Tantivy resync is redundant for
+    # normal runs and very expensive on large collections (full scroll with
+    # payloads). Enable explicitly as a repair (sync_tantivy=True).
+    sync_tantivy: bool = False
     error_log_path: str = _DEFAULT_LOGS_DIR
     verbose: bool = False
 

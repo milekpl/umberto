@@ -609,7 +609,10 @@ class IndexingWorker:
                 commit_every_documents=batch_size,
                 commit_every_seconds=60,
                 skip_errors=True,
-                sync_tantivy=True,
+                # sync_tantivy intentionally left at its default (False):
+                # index_document writes Tantivy incrementally per document,
+                # so a final full Qdrant->Tantivy resync would just add a
+                # multi-minute scroll of the whole collection after every job.
             )
 
             # Estimate total for progress display
