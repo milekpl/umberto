@@ -314,6 +314,10 @@ class UnifiedIndexService:
         self._init_qdrant()
         self._init_tantivy()
         self._init_extractor()
+        self._init_embedding()
+        # Start the embedding model loading in the background now, so the
+        # first semantic search doesn't stall 10-60 s on model load.
+        self._prewarm_embedding()
 
         # Thread pool for parallel processing
         self._executor = ThreadPoolExecutor(max_workers=4)
@@ -394,7 +398,13 @@ class UnifiedIndexService:
         self._embedding_initialized = False
 
     def _ensure_embedding_loaded(self) -> None:
-        """Lazily load embedding model when first needed."""
+        """Lazily load embedding model when first needed.
+
+        Thread-safe: the actual load happens under _MODEL_CACHE_LOCK, so at
+        most ONE process-wide load runs per (model, device). Concurrent
+        callers (e.g. the construction-time pre-warm thread and the first
+        search) block until the load finishes instead of double-loading.
+        """
         if self._embedding_initialized:
             return
 
@@ -408,67 +418,90 @@ class UnifiedIndexService:
             model_name = self.config.embedding_model
             cache_key = (model_name, self.embedding_device)
 
-            # R15: reuse a model another service instance already loaded.
             with _MODEL_CACHE_LOCK:
+                # Another thread may have finished the load while we waited.
+                if self._embedding_initialized:
+                    return
+
+                # R15: reuse a model another service instance already loaded.
                 cached = _MODEL_CACHE.get(cache_key)
-            if cached is not None:
-                logger.info(
-                    f"Reusing cached embedding model: {model_name} "
-                    f"({self.embedding_device})"
-                )
+                if cached is not None:
+                    logger.info(
+                        f"Reusing cached embedding model: {model_name} "
+                        f"({self.embedding_device})"
+                    )
+                    self._use_sentence_transformers = True
+                    self.embedding_model = cached
+                    self.embedding_dim = cached.get_sentence_embedding_dimension()
+                    if self.embedding_dim is None:
+                        self.embedding_dim = 1024  # Default for Jina v3
+                    self._compute_optimal_batch_size()
+                    self._embedding_initialized = True
+                    return
+
+                logger.info(f"Loading embedding model: {model_name}")
+
+                # Set a download timeout so the process does not hang silently
+                # when HuggingFace Hub is unreachable.
+                _old = os.environ.pop("HF_HUB_DOWNLOAD_TIMEOUT", None)
+                os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
+                try:
+                    # Use sentence-transformers for all models including Jina v3
+                    from sentence_transformers import SentenceTransformer
+
+                    model = SentenceTransformer(
+                        model_name_or_path=model_name,
+                        device=self.embedding_device,
+                    )
+                finally:
+                    if _old is not None:
+                        os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = _old
+                    else:
+                        os.environ.pop("HF_HUB_DOWNLOAD_TIMEOUT", None)
+
+                # R15: publish the freshly loaded model for other services.
+                _MODEL_CACHE[cache_key] = model
                 self._use_sentence_transformers = True
-                self.embedding_model = cached
-                self.embedding_dim = cached.get_sentence_embedding_dimension()
+                self.embedding_model = model
+
+                # Get embedding dimension from model
+                self.embedding_dim = model.get_sentence_embedding_dimension()
                 if self.embedding_dim is None:
+                    # Fallback for models that don't expose this
                     self.embedding_dim = 1024  # Default for Jina v3
+
+                # Compute optimal batch size based on GPU memory
                 self._compute_optimal_batch_size()
                 self._embedding_initialized = True
-                return
 
-            logger.info(f"Loading embedding model: {model_name}")
-
-            # Set a download timeout so the process does not hang silently
-            # when HuggingFace Hub is unreachable.
-            _old = os.environ.pop("HF_HUB_DOWNLOAD_TIMEOUT", None)
-            os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = "60"
-
-            # Use sentence-transformers for all models including Jina v3
-            from sentence_transformers import SentenceTransformer
-
-            self._use_sentence_transformers = True
-            self.embedding_model = SentenceTransformer(
-                model_name_or_path=model_name,
-                device=self.embedding_device,
-            )
-
-            if _old is not None:
-                os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = _old
-            else:
-                os.environ.pop("HF_HUB_DOWNLOAD_TIMEOUT", None)
-
-            # Get embedding dimension from model
-            self.embedding_dim = self.embedding_model.get_sentence_embedding_dimension()
-            if self.embedding_dim is None:
-                # Fallback for models that don't expose this
-                self.embedding_dim = 1024  # Default for Jina v3
-
-            # Compute optimal batch size based on GPU memory
-            self._compute_optimal_batch_size()
-
-            # R15: publish the freshly loaded model for other services.
-            with _MODEL_CACHE_LOCK:
-                _MODEL_CACHE[cache_key] = self.embedding_model
-
-            self._embedding_initialized = True
-
-            logger.info(
-                f"Embedding model loaded: {model_name} ({self.embedding_dim} dims), "
-                f"batch_size={self.config.embedding_batch_size}"
-            )
+                logger.info(
+                    f"Embedding model loaded: {model_name} ({self.embedding_dim} dims), "
+                    f"batch_size={self.config.embedding_batch_size}"
+                )
         except Exception as e:
             logger.error(f"Embedding model init failed: {e}")
             self.embedding_model = None
             self._embedding_initialized = True  # Don't retry
+
+    def _prewarm_embedding(self) -> Optional["threading.Thread"]:
+        """Start a daemon thread that loads the embedding model now.
+
+        Removes the 10-60 s stall on the first semantic search: by the time
+        the caller issues its first query the model is already loading (or
+        loaded). The load is idempotent with _ensure_embedding_loaded —
+        whichever caller arrives first wins under the cache lock.
+
+        Returns the thread, or None when embeddings are skipped.
+        """
+        if self.config.skip_embedding or self._embedding_initialized:
+            return None
+        thread = threading.Thread(
+            target=self._ensure_embedding_loaded,
+            name="umberto-embed-prewarm",
+            daemon=True,
+        )
+        thread.start()
+        return thread
 
     def _compute_optimal_batch_size(self) -> None:
         """Compute optimal batch size based on available GPU memory."""

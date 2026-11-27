@@ -78,3 +78,35 @@ class TestModelCache:
         s2._ensure_embedding_loaded()
         assert len(calls) == 2
         assert s2.embedding_model is not s1.embedding_model
+
+
+class TestPrewarm:
+    """Construction should start a background load so the first semantic
+    search doesn't stall 10-60s on model load."""
+
+    @pytest.fixture(autouse=True)
+    def _clear_model_cache(self):
+        is_module._MODEL_CACHE.clear()
+        yield
+        is_module._MODEL_CACHE.clear()
+
+    def test_prewarm_starts_thread_and_loads(self, monkeypatch):
+        calls = _make_stubs(monkeypatch)
+        svc = _fresh_service()
+
+        thread = svc._prewarm_embedding()
+
+        assert thread is not None
+        thread.join(10)
+        assert not thread.is_alive(), "prewarm thread did not finish"
+        assert svc._embedding_initialized is True
+        assert svc.embedding_model is not None
+        assert len(calls) == 1  # exactly one load
+
+    def test_prewarm_not_needed_when_skipped(self, monkeypatch):
+        _make_stubs(monkeypatch)
+        svc = _fresh_service()
+        svc.config.skip_embedding = True
+        svc._embedding_initialized = True  # as _init_embedding sets it
+
+        assert svc._prewarm_embedding() is None
