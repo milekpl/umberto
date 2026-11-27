@@ -623,8 +623,16 @@ class IndexingWorker:
                 if existing and existing.status == "in_progress":
                     total = len(existing.files_to_index)
 
-            # The resume gate (resolve_resume) compares input dirs, so the
-            # durable call must be told which directory this run belongs to.
+            # 'New only' wins over resume: the new-or-changed list is
+            # sidecar-derived and already contains everything that is not
+            # indexed yet, so adopting a stale checkpoint's old file list
+            # would silently re-index the whole library (uuid5 upserts are
+            # idempotent, so starting fresh from the filtered list is safe).
+            effective_resume = bool(resume) and not new_only
+            if new_only and resume:
+                logger.info("Job %s: new_only=True — ignoring checkpoint resume "
+                            "(new-or-changed detection covers missing files)", job.job_id)
+
             # An auto-resume job has no directory of its own: it resumes the
             # checkpoint it was created for, so pass that checkpoint's own
             # input_dir rather than letting the run start fresh.
@@ -654,6 +662,7 @@ class IndexingWorker:
                 checkpoint_config=checkpoint_config,
                 progress_callback=_progress_cb,
                 input_dir=durable_input_dir,
+                resume=effective_resume,
             )
 
             final_status = "completed" if result.failed_files == 0 else "completed_with_errors"

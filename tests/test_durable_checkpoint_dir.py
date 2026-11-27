@@ -125,3 +125,33 @@ def test_durable_default_uses_per_collection_canonical_dir(durable_env):
     assert result.successful_files == 1
     expected = tmp_path / "canonical_checkpoints" / service.config.collection_name / "active_checkpoint.json"
     assert expected.exists()
+
+
+def test_durable_resume_false_starts_fresh_despite_matching_checkpoint(durable_env):
+    """resume=False must ignore a matching in-progress checkpoint: the
+    caller's file list wins (e.g. a new-only run whose filtered list
+    already contains everything not indexed)."""
+    service, processed, tmp_path = durable_env
+    ckpt_dir = str(tmp_path / "ckpt")
+    cm = CheckpointManager(checkpoint_dir=ckpt_dir)
+    cm.save_checkpoint(IndexingCheckpoint(
+        run_id="stale",
+        status="in_progress",
+        input_dir=str(tmp_path / "papers"),
+        files_to_index=["old1.txt", "old2.txt"],
+        current_file_index=0,
+        stats=IndexingStats(processed_files=0, successful_files=0),
+    ))
+
+    result = service.index_documents_durable(
+        file_paths=["fresh1.txt"],
+        checkpoint_config=_config(tmp_path, checkpoint_dir=ckpt_dir),
+        input_dir=str(tmp_path / "papers"),
+        resume=False,
+    )
+
+    assert processed == ["fresh1.txt"]
+    assert result.successful_files == 1
+    loaded = cm.load_checkpoint()
+    assert loaded.run_id != "stale"  # replaced by the fresh run
+    assert loaded.files_to_index == ["fresh1.txt"]

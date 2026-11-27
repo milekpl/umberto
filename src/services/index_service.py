@@ -2163,7 +2163,8 @@ class UnifiedIndexService:
         checkpoint_config: Optional[CheckpointConfig] = None,
         progress_callback=None,
         error_callback=None,
-        input_dir: Optional[str] = None
+        input_dir: Optional[str] = None,
+        resume: bool = True
     ) -> DurableIndexingResult:
         """
         Index documents with checkpointing for durability.
@@ -2211,7 +2212,10 @@ class UnifiedIndexService:
         checkpoint = cp_mgr.load_checkpoint()
         start_index = 0
 
-        should_resume, remaining = resolve_resume(checkpoint, True, input_dir or "")
+        # resume=False: the caller's file list wins over any stale
+        # in-progress checkpoint (e.g. a new-only run — the sidecar-derived
+        # list already contains everything not indexed yet).
+        should_resume, remaining = resolve_resume(checkpoint, resume, input_dir or "")
         if should_resume:
             # Resume from checkpoint (input_dir match verified by resolve_resume)
             logger.info(f"Resuming from checkpoint: {checkpoint.run_id}")

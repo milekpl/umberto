@@ -172,8 +172,11 @@ def cmd_index(args) -> int:
         # Start indexing
         print("[{}] Starting indexing...".format(datetime.now().strftime("%H:%M:%S")))
 
-        # Check for existing checkpoint to resume
-        checkpoint = index_service.load_checkpoint()
+        # Check for existing checkpoint to resume. With --new_only the
+        # sidecar-derived new-or-changed list already covers what's missing,
+        # so a stale in-progress checkpoint must not replace it.
+        new_only_flag = getattr(args, 'new_only', False)
+        checkpoint = None if new_only_flag else index_service.load_checkpoint()
         if checkpoint and checkpoint.status == "in_progress" and not args.clear_checkpoints:
             should_resume, remaining_files = resolve_resume(checkpoint, args.resume, args.input_dir)
             if should_resume:
@@ -194,6 +197,7 @@ def cmd_index(args) -> int:
             checkpoint_config=checkpoint_config,
             progress_callback=progress_callback,
             input_dir=args.input_dir,
+            resume=bool(args.resume) and not new_only_flag,
         )
 
         # Print final results

@@ -126,3 +126,63 @@ class TestProcessJobInputDir:
             seeded_input_dir="/old/papers",
         )
         assert call.kwargs.get("input_dir") == "/old/papers"
+
+
+class TestNewOnlySkipsStaleResume:
+    """'New only' must win over checkpoint resume: the new-or-changed file
+    list (derived from the sidecar) already contains everything that is not
+    indexed yet, so resuming a stale in-progress checkpoint's old full
+    file list would silently re-index the whole library."""
+
+    def test_new_only_job_does_not_resume_stale_checkpoint(self, tmp_path, monkeypatch):
+        worker, _ = _make_worker(tmp_path, monkeypatch)
+        src_dir = tmp_path / "srcdocs"
+        src_dir.mkdir()
+        fake_service = MagicMock()
+        ckpt = IndexingCheckpoint(
+            run_id="r1", status="in_progress",
+            input_dir=str(src_dir),
+            files_to_index=["a.txt", "b.txt", "c.txt"],
+            current_file_index=1,
+        )
+        fake_service.load_checkpoint.return_value = ckpt
+        fake_service.get_new_or_changed_files.return_value = ["new.txt"]
+        fake_service.index_documents_durable.return_value = SimpleNamespace(
+            total_files=0, successful_files=0, failed_files=0,
+            errors=[], success=True,
+        )
+        monkeypatch.setattr(iw, "UnifiedIndexService", lambda config: fake_service)
+        job = iw.IndexingJob(
+            job_id="j1", collection="col1",
+            input_dir=str(src_dir),
+            options={"new_only": True, "resume": True, "batch_size": 50},
+            submitted_at="now", status="pending",
+        )
+        worker._process_job(job)
+        call = fake_service.index_documents_durable.call_args
+        # The filtered new-or-changed list is indexed, NOT the checkpoint's
+        # stale remaining files (b.txt, c.txt), and resume is off.
+        assert call.args[0] == ["new.txt"]
+        assert call.kwargs.get("resume") is False
+
+    def test_full_run_still_resumes(self, tmp_path, monkeypatch):
+        """new_only=False + resume=True keeps resuming the checkpoint."""
+        worker, _ = _make_worker(tmp_path, monkeypatch)
+        src_dir = tmp_path / "srcdocs"
+        src_dir.mkdir()
+        fake_service = MagicMock()
+        fake_service.load_checkpoint.return_value = None
+        fake_service.index_documents_durable.return_value = SimpleNamespace(
+            total_files=0, successful_files=0, failed_files=0,
+            errors=[], success=True,
+        )
+        monkeypatch.setattr(iw, "UnifiedIndexService", lambda config: fake_service)
+        job = iw.IndexingJob(
+            job_id="j1", collection="col1",
+            input_dir=str(src_dir),
+            options={"new_only": False, "resume": True, "batch_size": 50},
+            submitted_at="now", status="pending",
+        )
+        worker._process_job(job)
+        call = fake_service.index_documents_durable.call_args
+        assert call.kwargs.get("resume") is True
