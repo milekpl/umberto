@@ -82,20 +82,18 @@ def cmd_index(args) -> int:
         files = get_supported_files(args.input_dir)
         total_files = len(files)
 
-        # Handle --new-only: filter out already-indexed files (fast - from metadata, no Qdrant scroll)
+        # Handle --new-only: index only files that are NEW or CHANGED
+        # (mtime/size sidecar baselines — fast, no Qdrant scroll)
         if hasattr(args, 'new_only') and args.new_only:
-            print("[{}] Checking for already-indexed files...".format(
+            print("[{}] Checking for new or changed files...".format(
                 datetime.now().strftime("%H:%M:%S")
             ))
-            # Use fast metadata-based lookup instead of scrolling Qdrant
-            indexed_paths = index_service._get_indexed_files()
-
-            # Filter to only new files
+            # Metadata-based lookup: skips files unchanged since last index
             original_count = len(files)
-            files = [f for f in files if f not in indexed_paths]
+            files = index_service.get_new_or_changed_files(files)
             skipped = original_count - len(files)
 
-            print("[{}] Found {:,} files, {:,} already indexed, {:,} new".format(
+            print("[{}] Found {:,} files, {:,} unchanged (skipped), {:,} new or changed".format(
                 datetime.now().strftime("%H:%M:%S"),
                 original_count,
                 skipped,
@@ -103,7 +101,7 @@ def cmd_index(args) -> int:
             ))
 
             if len(files) == 0:
-                print("[{}] No new files to index".format(
+                print("[{}] No new or changed files to index".format(
                     datetime.now().strftime("%H:%M:%S")
                 ))
                 index_service.close()

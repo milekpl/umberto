@@ -19,7 +19,7 @@ def _service(tmp_path, batch_size=2):
     svc.config.collection_name = "batch-test"
     svc.config.indexing_file_batch = batch_size
     svc._get_indexed_files = lambda: set()
-    svc._save_metadata = lambda files=None: None
+    svc._save_metadata = lambda files=None, **kw: None
     svc.sync_tantivy = lambda: None
     return svc
 

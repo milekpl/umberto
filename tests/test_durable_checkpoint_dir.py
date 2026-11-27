@@ -33,7 +33,7 @@ def durable_env(tmp_path, monkeypatch):
     service = make_fake_index_service()
     service.config.skip_embedding = True
     service._get_indexed_files = lambda: set()
-    service._save_metadata = lambda files: None
+    service._save_metadata = lambda files=None, **kw: None
     service.sync_tantivy = lambda: None
 
     processed: list = []

@@ -599,8 +599,8 @@ class IndexingWorker:
             if job.input_dir and os.path.isdir(job.input_dir):
                 all_files = _get_supported_files(job.input_dir)
                 if new_only:
-                    indexed_set = {row[0] for row in service.get_indexed_files_fast()}
-                    all_files = [f for f in all_files if f not in indexed_set]
+                    # New OR changed files (sidecar mtime/size baselines)
+                    all_files = service.get_new_or_changed_files(all_files)
             else:
                 # No valid directory — let durable mode resume from checkpoint's own list
                 all_files = []

@@ -586,26 +586,33 @@ class UnifiedIndexService:
         except OSError as e:
             logger.warning(f"Failed to back up index sidecar: {e}")
 
-    def _save_metadata(self, indexed_files: Optional[set] = None) -> bool:
-        """Save index metadata to sidecar JSON file."""
+    def _save_metadata(self, indexed_files: Optional[set] = None,
+                       file_stats: Optional[Dict[str, Dict]] = None) -> bool:
+        """Save index metadata to sidecar JSON file.
+
+        file_stats maps file_path -> {"mtime": float, "size": int} for
+        incremental detection. When omitted, any stats already in the
+        sidecar are preserved (filtered to the surviving file set).
+        """
         try:
             metadata_path = self._get_metadata_path()
             metadata_path.parent.mkdir(parents=True, exist_ok=True)
 
+            old_meta: Dict = {}
+            if indexed_files is not None and metadata_path.exists():
+                try:
+                    old_meta = json.loads(
+                        metadata_path.read_text(encoding="utf-8")
+                    )
+                except (OSError, json.JSONDecodeError):
+                    old_meta = {}
+
             # R14: if this save SHRINKS the tracked set (files removed),
             # back up the current sidecar first so the removed entries can
             # be recovered. Pure additions never back up.
-            if indexed_files is not None and metadata_path.exists():
-                try:
-                    old_files = set(
-                        json.loads(
-                            metadata_path.read_text(encoding="utf-8")
-                        ).get("indexed_files", [])
-                    )
-                except (OSError, json.JSONDecodeError):
-                    old_files = set()
-                if old_files and old_files - set(indexed_files):
-                    self._backup_sidecar(metadata_path)
+            old_files = set(old_meta.get("indexed_files", []))
+            if old_files and old_files - set(indexed_files):
+                self._backup_sidecar(metadata_path)
 
             metadata = {
                 "version": "1.0",
@@ -620,6 +627,20 @@ class UnifiedIndexService:
             # Include indexed files tracking if provided
             if indexed_files is not None:
                 metadata["indexed_files"] = sorted(list(indexed_files))
+
+            # Per-file mtime/size baselines for incremental detection.
+            if file_stats is not None:
+                metadata["indexed_file_stats"] = {
+                    k: file_stats[k] for k in sorted(file_stats)
+                }
+            else:
+                existing_stats = old_meta.get("indexed_file_stats") or {}
+                if indexed_files is not None:
+                    existing_stats = {
+                        k: v for k, v in existing_stats.items() if k in indexed_files
+                    }
+                if existing_stats:
+                    metadata["indexed_file_stats"] = existing_stats
 
             atomic_write_json(metadata_path, metadata, indent=2, ensure_ascii=False)
 
@@ -658,6 +679,53 @@ class UnifiedIndexService:
             self.config.collection_name,
         )
         return set()
+
+    def get_new_or_changed_files(self, files: List[str]) -> List[str]:
+        """Return the subset of *files* that is new or changed since the
+        last index, based on the per-file mtime/size baselines stored in
+        the sidecar (`indexed_file_stats`).
+
+        Legacy sidecars (path list only, no stats) are bootstrapped from
+        the filesystem on first use: existing files are treated as
+        unchanged, so the first incremental run after an upgrade does NOT
+        re-index the whole library.
+        """
+        metadata = self._load_metadata() or {}
+        indexed = set(metadata.get("indexed_files", []))
+        stats = metadata.get("indexed_file_stats")
+
+        if indexed and stats is None:
+            # One-time bootstrap for pre-incremental sidecars.
+            bootstrapped = {}
+            for f in indexed:
+                try:
+                    st = os.stat(f)
+                except OSError:
+                    continue
+                bootstrapped[f] = {"mtime": st.st_mtime, "size": st.st_size}
+            logger.info(
+                "Bootstrapping indexed_file_stats for %d existing files "
+                "(legacy sidecar without stats)", len(bootstrapped)
+            )
+            self._save_metadata(set(indexed), file_stats=bootstrapped)
+            stats = bootstrapped
+        stats = stats or {}
+
+        result = []
+        for f in files:
+            if f not in indexed:
+                result.append(f)
+                continue
+            try:
+                st = os.stat(f)
+            except OSError:
+                continue  # vanished from disk; prune handles its chunks
+            info = stats.get(f)
+            if info is None:
+                result.append(f)  # indexed but no baseline — re-index to be safe
+            elif st.st_size != info.get("size") or st.st_mtime != info.get("mtime"):
+                result.append(f)
+        return result
 
     def _scroll_indexed_files(self) -> set:
         """Scroll Qdrant for unique file_path values (slow, use only for sidecar recovery)."""
@@ -2185,6 +2253,12 @@ class UnifiedIndexService:
         # set in-memory and flushing only at checkpoint boundaries avoids the
         # O(n²) pattern of reading+writing a growing JSON file after each doc.
         _tracked_indexed_files: set = self._get_indexed_files()
+        # Per-file mtime/size baselines for incremental detection; starts
+        # from whatever the sidecar already has so untouched files keep
+        # their baselines across runs.
+        _tracked_file_stats: Dict[str, Dict] = (
+            (self._load_metadata() or {}).get("indexed_file_stats") or {}
+        )
 
         # Process files
         #
@@ -2250,6 +2324,16 @@ class UnifiedIndexService:
                         # Track indexed file in memory (flushed to disk at checkpoints)
                         _tracked_indexed_files.add(file_path)
 
+                        # Record the mtime/size baseline used for
+                        # incremental change detection.
+                        try:
+                            _st = os.stat(file_path)
+                            _tracked_file_stats[file_path] = {
+                                "mtime": _st.st_mtime, "size": _st.st_size,
+                            }
+                        except OSError:
+                            pass
+
                         checkpoint.indexed_documents.append(IndexedDocumentInfo(
                             doc_id=result.doc_id,
                             file_path=file_path,
@@ -2292,7 +2376,7 @@ class UnifiedIndexService:
                 if should_checkpoint:
                     checkpoint.last_checkpoint_at = datetime.now().isoformat()
                     # Flush the in-memory indexed-files set to disk at each checkpoint
-                    self._save_metadata(_tracked_indexed_files)
+                    self._save_metadata(_tracked_indexed_files, file_stats=_tracked_file_stats)
                     cp_mgr.save_checkpoint(checkpoint)
                     logger.info(f"Checkpoint saved at {i + 1}/{len(files_to_index)} files")
                     last_checkpoint_time = time.time()
@@ -2304,7 +2388,7 @@ class UnifiedIndexService:
         checkpoint.status = "completed"
         checkpoint.last_checkpoint_at = datetime.now().isoformat()
         # Final flush of the in-memory indexed-files set
-        self._save_metadata(_tracked_indexed_files)
+        self._save_metadata(_tracked_indexed_files, file_stats=_tracked_file_stats)
         cp_mgr.save_checkpoint(checkpoint)
 
         # Merge all deferred Tantivy segments now that indexing is complete.
