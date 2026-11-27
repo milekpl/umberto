@@ -1252,15 +1252,19 @@ class UnifiedIndexService:
         if mode in ("hybrid", "semantic"):
             query_embedding = self._generate_embedding([query])[0].tolist()
 
-        # 2. Semantic search (Qdrant) — wide window
+        # 2. Semantic search (Qdrant) — server-side per-document grouping:
+        #    each document contributes at most ONE hit (its best chunk), so
+        #    the window needs exactly offset+top_k groups instead of a wide
+        #    chunk window that long documents would consume.
         semantic_results = []
         if mode in ("hybrid", "semantic") and self.qdrant:
             try:
                 semantic_results = self.qdrant.search(
                     query_vector=query_embedding,
-                    limit=(offset + top_k) * 4,
+                    limit=offset + top_k,
                     offset=0,
                     query_filter=query_filter,
+                    group_docs=True,
                 )
             except Exception as e:
                 logger.error(f"Semantic search failed: {e}")

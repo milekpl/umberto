@@ -462,6 +462,7 @@ class QdrantManager:
         limit: int = 10,
         query_filter: Optional[Dict] = None,
         offset: int = 0,
+        group_docs: bool = False,
     ) -> List[SearchResult]:
         """
         Search for similar vectors.
@@ -471,6 +472,14 @@ class QdrantManager:
             limit: Maximum number of results
             query_filter: Optional Qdrant filter dict
             offset: Number of results to skip (for pagination)
+            group_docs: When True, use server-side grouping
+                (query_points_groups with group_by="doc_id", group_size=1)
+                so each document contributes at most ONE result (its best
+                chunk). This avoids wasting the result window on many
+                chunks of the same document and guarantees unique docs.
+                Pagination (offset) is not applied in grouped mode —
+                callers requesting grouped results must page the flattened
+                unique-document list themselves.
 
         Returns:
             List of SearchResult objects sorted by score
@@ -486,6 +495,29 @@ class QdrantManager:
         qdrant_filter = build_qdrant_filter(query_filter)
 
         # Execute search
+        if group_docs:
+            grouped = self.client.query_points_groups(
+                collection_name=self.config.collection_name,
+                query=query_vector,
+                group_by="doc_id",
+                group_size=1,
+                limit=limit,
+                query_filter=qdrant_filter,
+                with_payload=SEARCH_PAYLOAD_FIELDS,
+                with_vectors=False,
+            )
+            # Flatten: one best chunk per document
+            grouped_results = []
+            for group in grouped.groups:
+                if group.hits:
+                    best = group.hits[0]
+                    grouped_results.append(
+                        SearchResult(
+                            point_id=best.id, score=best.score, payload=best.payload or {}
+                        )
+                    )
+            return grouped_results
+
         results = self.client.query_points(
             collection_name=self.config.collection_name,
             query=query_vector,
