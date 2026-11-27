@@ -17,6 +17,7 @@ def _service(tmp_path, batch_size=2):
     svc = make_fake_index_service()
     svc.config.skip_embedding = True
     svc.config.collection_name = "batch-test"
+    svc.config.qdrant_path = str(tmp_path / "qdrant")  # keep sidecars out of the real data dir
     svc.config.indexing_file_batch = batch_size
     svc._get_indexed_files = lambda: set()
     svc._save_metadata = lambda files=None, **kw: None

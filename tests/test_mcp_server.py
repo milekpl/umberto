@@ -159,6 +159,17 @@ def indexed_collection(tmp_path):
         mgr.delete_collection(collection)
     except Exception:
         pass
+    # Cleanup: remove local sidecar + tantivy + checkpoint dirs so e2e
+    # runs don't accumulate test_* collections in the real data dir.
+    try:
+        import os, shutil
+        from src.config import INDEX_METADATA_DIR, TANTIVY_BASE_DIR, CHECKPOINTS_DIR
+        for base in (INDEX_METADATA_DIR, TANTIVY_BASE_DIR, CHECKPOINTS_DIR):
+            d = os.path.join(base, collection)
+            if os.path.isdir(d):
+                shutil.rmtree(d, ignore_errors=True)
+    except Exception:
+        pass
 
 
 @pytest.fixture
