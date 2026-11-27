@@ -43,12 +43,19 @@ def durable_env(tmp_path, monkeypatch):
         return SimpleNamespace(
             success=True,
             doc_id=f"doc-{len(processed)}",
+            file_path=file_path,
             title="title",
             chunk_count=1,
             error=None,
         )
 
     service._process_single_document = fake_process
+    # Durable indexing now runs files through the batched path in groups;
+    # delegate to the per-file fake so these tests stay focused on
+    # checkpoint-directory behavior.
+    service._index_documents_batched = lambda paths, progress_callback=None: [
+        fake_process(fp) for fp in paths
+    ]
     return service, processed, tmp_path
 
 

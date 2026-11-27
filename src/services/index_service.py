@@ -116,6 +116,9 @@ class IndexConfig:
 
     # Chunking - larger chunks = more efficient GPU batching
     chunk_size: int = 512  # tokens
+    # Files per batched embedding/upsert pass in durable indexing.
+    # 1 = strict per-file processing (old behavior).
+    indexing_file_batch: int = 10
     chunk_overlap: int = 50  # tokens
 
     # Search
@@ -2184,88 +2187,118 @@ class UnifiedIndexService:
         _tracked_indexed_files: set = self._get_indexed_files()
 
         # Process files
-        for i in range(start_index, len(files_to_index)):
-            file_path = files_to_index[i]
+        #
+        # Files are run in groups of `indexing_file_batch` through the
+        # batched path: one embedding pass, one Qdrant upsert, one Tantivy
+        # writer session per group instead of per file. Point IDs are
+        # deterministic (uuid5 of chunk_id), so a re-processed batch after a
+        # partial failure is idempotent. Checkpoint granularity stays
+        # per-file.
+        file_batch = max(1, int(getattr(self.config, "indexing_file_batch", 10) or 10))
+        group_start = start_index
+        while group_start < len(files_to_index):
+            group = files_to_index[group_start:group_start + file_batch]
 
-            try:
-                # Process document (use existing index logic)
-                result = self._process_single_document(file_path)
+            batch_results = None
+            if file_batch > 1:
+                try:
+                    batch_results = {
+                        r.file_path: r for r in self._index_documents_batched(group)
+                    }
+                except Exception as e:
+                    logger.warning(
+                        f"Batched indexing failed for a group of {len(group)} "
+                        f"files; falling back to per-file processing: {e}"
+                    )
 
-                if result.success:
-                    checkpoint.stats.successful_files += 1
+            for i in range(group_start, group_start + len(group)):
+                file_path = files_to_index[i]
 
-                    # Track indexed file in memory (flushed to disk at checkpoints)
-                    _tracked_indexed_files.add(file_path)
-
-                    checkpoint.indexed_documents.append(IndexedDocumentInfo(
-                        doc_id=result.doc_id,
-                        file_path=file_path,
-                        title=result.title,
-                        chunk_count=result.chunk_count,
-                        indexed_at=datetime.now().isoformat(),
-                        qdrant_point_ids=[]
-                    ))
+                if batch_results is not None and file_path in batch_results:
+                    result = batch_results[file_path]
                 else:
-                    checkpoint.stats.failed_files += 1
-                    checkpoint.failed_documents.append(FailedDocumentInfo(
-                        file_path=file_path,
-                        error_type="indexing",
-                        error_message=result.error or "Unknown error",
-                        error_traceback="",
-                        attempted_at=datetime.now().isoformat()
-                    ))
+                    try:
+                        # Process document (use existing index logic)
+                        result = self._process_single_document(file_path)
+                    except Exception as e:
+                        # Log ALL exceptions (not just crashes)
+                        error = error_logger.log_exception(
+                            phase="indexing",
+                            file_path=file_path,
+                            exception=e,
+                            severity="error",
+                            recoverable=True,
+                            suggested_action="skip"
+                        )
+                        if error_callback:
+                            error_callback(error)
 
-                checkpoint.stats.processed_files += 1
-                checkpoint.stats.last_file_processed = file_path
+                        checkpoint.stats.failed_files += 1
+                        checkpoint.failed_documents.append(FailedDocumentInfo(
+                            file_path=file_path,
+                            error_type="exception",
+                            error_message=str(e),
+                            error_traceback=traceback.format_exc(),
+                            attempted_at=datetime.now().isoformat()
+                        ))
+                        result = None
 
-            except Exception as e:
-                # Log ALL exceptions (not just crashes)
-                error = error_logger.log_exception(
-                    phase="indexing",
-                    file_path=file_path,
-                    exception=e,
-                    severity="error",
-                    recoverable=True,
-                    suggested_action="skip"
-                )
-                if error_callback:
-                    error_callback(error)
+                if result is not None:
+                    if result.success:
+                        checkpoint.stats.successful_files += 1
 
-                checkpoint.stats.failed_files += 1
-                checkpoint.failed_documents.append(FailedDocumentInfo(
-                    file_path=file_path,
-                    error_type="exception",
-                    error_message=str(e),
-                    error_traceback=traceback.format_exc(),
-                    attempted_at=datetime.now().isoformat()
-                ))
+                        # Track indexed file in memory (flushed to disk at checkpoints)
+                        _tracked_indexed_files.add(file_path)
 
-            docs_since_checkpoint += 1
-            checkpoint.current_file_index = i + 1
-            checkpoint.last_updated_at = datetime.now().isoformat()
-            # Keep the serialized checkpoint bounded on long runs (O(n^2)
-            # save I/O otherwise); totals stay in checkpoint.stats.
-            checkpoint.prune_detail_lists()
+                        checkpoint.indexed_documents.append(IndexedDocumentInfo(
+                            doc_id=result.doc_id,
+                            file_path=file_path,
+                            title=result.title,
+                            chunk_count=result.chunk_count,
+                            indexed_at=datetime.now().isoformat(),
+                            qdrant_point_ids=[]
+                        ))
+                    else:
+                        checkpoint.stats.failed_files += 1
+                        checkpoint.failed_documents.append(FailedDocumentInfo(
+                            file_path=file_path,
+                            error_type="indexing",
+                            error_message=result.error or "Unknown error",
+                            error_traceback="",
+                            attempted_at=datetime.now().isoformat()
+                        ))
 
-            # Progress callback
-            if progress_callback:
-                progress_callback(i + 1, len(files_to_index), file_path)
+                    checkpoint.stats.processed_files += 1
+                    checkpoint.stats.last_file_processed = file_path
 
-            # Checkpoint triggers (either docs OR time)
-            should_checkpoint = False
-            if docs_since_checkpoint >= config.commit_every_documents:
-                should_checkpoint = True
-            if time.time() - last_checkpoint_time >= config.commit_every_seconds:
-                should_checkpoint = True
+                docs_since_checkpoint += 1
+                checkpoint.current_file_index = i + 1
+                checkpoint.last_updated_at = datetime.now().isoformat()
+                # Keep the serialized checkpoint bounded on long runs (O(n^2)
+                # save I/O otherwise); totals stay in checkpoint.stats.
+                checkpoint.prune_detail_lists()
 
-            if should_checkpoint:
-                checkpoint.last_checkpoint_at = datetime.now().isoformat()
-                # Flush the in-memory indexed-files set to disk at each checkpoint
-                self._save_metadata(_tracked_indexed_files)
-                cp_mgr.save_checkpoint(checkpoint)
-                logger.info(f"Checkpoint saved at {i + 1}/{len(files_to_index)} files")
-                last_checkpoint_time = time.time()
-                docs_since_checkpoint = 0
+                # Progress callback
+                if progress_callback:
+                    progress_callback(i + 1, len(files_to_index), file_path)
+
+                # Checkpoint triggers (either docs OR time)
+                should_checkpoint = False
+                if docs_since_checkpoint >= config.commit_every_documents:
+                    should_checkpoint = True
+                if time.time() - last_checkpoint_time >= config.commit_every_seconds:
+                    should_checkpoint = True
+
+                if should_checkpoint:
+                    checkpoint.last_checkpoint_at = datetime.now().isoformat()
+                    # Flush the in-memory indexed-files set to disk at each checkpoint
+                    self._save_metadata(_tracked_indexed_files)
+                    cp_mgr.save_checkpoint(checkpoint)
+                    logger.info(f"Checkpoint saved at {i + 1}/{len(files_to_index)} files")
+                    last_checkpoint_time = time.time()
+                    docs_since_checkpoint = 0
+
+            group_start += len(group)
 
         # Final checkpoint
         checkpoint.status = "completed"
