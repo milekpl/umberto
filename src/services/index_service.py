@@ -298,6 +298,17 @@ class UnifiedIndexService:
     def __init__(self, config: Optional[IndexConfig] = None):
         self.config = config or IndexConfig()
 
+        # Re-apply the per-collection Tantivy remap here, not only in
+        # IndexConfig.__post_init__: CLI/MCP build the config as
+        # IndexConfig() and assign collection_name afterwards, which skips
+        # __post_init__. Without this the keyword search leg would open the
+        # legacy base index while the worker writes the per-collection one.
+        if (Path(self.config.tantivy_path) == _TANTIVY_BASE_DIR
+                and self.config.collection_name
+                and self.config.collection_name != "umberto_documents"):
+            self.config.tantivy_path = str(_TANTIVY_BASE_DIR / self.config.collection_name)
+            self.config.whoosh_path = self.config.tantivy_path
+
         # Lazy-load embedding model only when needed (for search/indexing)
         self.embedding_model = None
         self.embedding_device = None  # resolved when the model actually loads
