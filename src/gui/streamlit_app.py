@@ -148,6 +148,39 @@ def _run_prune(collection_name: str, dry_run: bool) -> dict:
     return svc.prune_orphans(dry_run=dry_run)
 
 
+def _show_prune_result(result: dict) -> None:
+    """Render prune results as a human-readable summary (JSON on detail)."""
+    if result.get("errors"):
+        st.error(_t("Prune failed"))
+        st.json(result)
+        return
+    if result.get("dry_run"):
+        if result.get("missing", 0) == 0:
+            st.success(
+                _t("Checked {checked} files — no orphans to prune.").format(
+                    checked=f"{result.get('checked', 0):,}"
+                )
+            )
+        else:
+            st.warning(
+                _t("{count} orphan file(s) found (nothing deleted in dry run).").format(
+                    count=f"{result.get('missing', 0):,}"
+                )
+            )
+            st.json(result)
+    else:
+        st.success(
+            _t(
+                "Prune complete: deleted {deleted} orphan record group(s) "
+                "(checked {checked}, missing {missing})."
+            ).format(
+                deleted=f"{result.get('deleted', 0):,}",
+                checked=f"{result.get('checked', 0):,}",
+                missing=f"{result.get('missing', 0):,}",
+            )
+        )
+
+
 def _results_to_json(results) -> list:
     """Serialize search results to a JSON-safe list of dicts."""
     import dataclasses
@@ -334,8 +367,12 @@ _I18N_PL: dict[str, str] = {
     "Page size": "Rozmiar strony",
     "Recent jobs": "Ostatnie zadania",
     "Housekeeping": "Konserwacja",
-    "Prune orphans (dry run)": "Oczyś sieroty (symulacja)",
-    "Prune orphans (execute)": "Oczyś sieroty (wykonaj)",
+    "Prune orphans (dry run)": "Usuń zguby (symulacja)",
+    "Prune orphans (execute)": "Usuń zguby (wykonaj)",
+    "Prune failed": "Oczyszczanie nie powiodło się",
+    "Checked {checked} files — no orphans to prune.": "Sprawdzono {checked} plików — brak zgub do usunięcia.",
+    "{count} orphan file(s) found (nothing deleted in dry run).": "Znaleziono {count} zgub (w symulacji nic nie usunięto).",
+    "Prune complete: deleted {deleted} orphan record group(s) (checked {checked}, missing {missing}).": "Oczyszczanie zakończone: usunięto {deleted} grup(y) rekordów (sprawdzono {checked}, brakujące {missing}).",
     "Scanning…": "Skanowanie…",
     "Pruning…": "Oczyszczanie…",
     "Rebuilding…": "Przebudowanie…",
@@ -867,11 +904,11 @@ def _worker_status_panel(collection: str) -> None:
         if st.button(_t("Prune orphans (dry run)"), key="prune_dry"):
             with st.spinner(_t("Scanning\u2026")):
                 _pr = _run_prune(collection, dry_run=True)
-            st.json(_pr)
+            _show_prune_result(_pr)
         if st.button(_t("Prune orphans (execute)"), key="prune_exec", type="secondary"):
             with st.spinner(_t("Pruning\u2026")):
                 _pr = _run_prune(collection, dry_run=False)
-            st.json(_pr)
+            _show_prune_result(_pr)
             st.rerun(scope="app")
 
 

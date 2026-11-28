@@ -142,7 +142,13 @@ def build_qdrant_filter(query_filter: Optional[Dict[str, Any]] = None):
 # (UnifiedIndexService.search step 7), while doc-get (get_points_by_doc_id)
 # keeps fetching the full payload for full-text reconstruction.
 SEARCH_PAYLOAD_FIELDS = [
+    # "text" is kept in the search payload (re-added after R17): the
+    # old bulk-retrieve fallback passed chunk_ids as Qdrant point IDs
+    # (400: not a valid point ID) and keyed the map by point ID, so
+    # snippet enrichment never worked. One search RPC carrying ~2KB
+    # text per top point beats a broken second round-trip.
     "uuid", "doc_id", "chunk_id", "file_path", "title", "metadata",
+    "text",
     "doi", "article_title", "journal", "journal_abbrev", "authors",
     "keywords", "publication_year", "mtime",
 ]
@@ -659,26 +665,50 @@ class QdrantManager:
     def retrieve_texts(
         self, chunk_ids: List[str]
     ) -> Dict[str, str]:
-        """Bulk-fetch chunk texts for the given chunk_ids in ONE RPC.
+        """Bulk-fetch chunk texts for the given chunk_ids.
 
-        Used by UnifiedIndexService.search to fill snippet texts that were
-        dropped from the search payload (R17). Returns {chunk_id: text}
-        for the points found; missing ids are simply absent from the dict.
+        Fallback enrichment for results whose search payload lacked text.
+        Uses a FILTERED SCROLL on the chunk_id payload field (NOT
+        client.retrieve by ID): point IDs in this corpus are mixed-scheme
+        (legacy uint auto-IDs alongside uuid5(NAMESPACE_URL, chunk_id)
+        from the upsert path), so chunk_id is not a valid point ID and
+        retrieve() 400s. Returns {chunk_id: text}; ids with no point (or
+        no text) are absent from the dict.
         """
         if not chunk_ids:
             return {}
         try:
-            records = self.client.retrieve(
-                collection_name=self.config.collection_name,
-                ids=list(chunk_ids),
-                with_payload=["text"],
-                with_vectors=False,
-            )
+            from qdrant_client.models import Filter, FieldCondition, MatchAny
+
             out: Dict[str, str] = {}
-            for rec in records:
-                payload = rec.payload or {}
-                if payload.get("text"):
-                    out[str(rec.id)] = payload["text"]
+            remaining = set(chunk_ids)
+            while remaining:
+                batch = list(remaining)
+                records, _is_last = self.client.scroll(
+                    collection_name=self.config.collection_name,
+                    scroll_filter=Filter(
+                        must=[
+                            FieldCondition(
+                                key="chunk_id",
+                                match=MatchAny(any=batch),
+                            )
+                        ]
+                    ),
+                    limit=min(len(batch) + 16, 512),
+                    with_payload=["chunk_id", "text"],
+                    with_vectors=False,
+                )
+                found_any = False
+                for rec in records:
+                    payload = rec.payload or {}
+                    cid = str(payload.get("chunk_id", ""))
+                    text = payload.get("text")
+                    if cid and text:
+                        out[cid] = text
+                        found_any = True
+                remaining = set(chunk_ids) - set(out)
+                if not records or not found_any or not remaining:
+                    break
             return out
         except Exception as e:
             logger.warning(f"retrieve_texts failed: {e}")
