@@ -68,7 +68,7 @@ def _create_test_files(directory: Path, count: int = 3) -> list[str]:
     return files
 
 
-def _index_files(collection: str, file_paths: list[str]) -> None:
+def _index_files(collection: str, file_paths: list[str], tantivy_dir=None) -> None:
     """Index files into a collection (with mock embeddings for speed)."""
     import numpy as np
     from src.services.index_service import UnifiedIndexService, IndexConfig
@@ -79,6 +79,12 @@ def _index_files(collection: str, file_paths: list[str]) -> None:
     config.skip_embedding = True  # Skip model loading — we mock embeddings
     config.chunk_size = 200
     config.chunk_overlap = 20
+    # Keep test documents OUT of the real Tantivy indices. Without an
+    # explicit temp dir these tests historically leaked docs into the
+    # legacy base index (post-construction collection_name skipped the
+    # per-collection remap).
+    if tantivy_dir is not None:
+        config.tantivy_path = str(tantivy_dir)
 
     svc = UnifiedIndexService(config)
     # Mock embeddings for speed — 384d for the default model
@@ -138,7 +144,7 @@ def indexed_collection(tmp_path):
     test_dir = tmp_path / "mcp_test_docs"
     test_dir.mkdir()
     files = _create_test_files(test_dir, count=3)
-    _index_files(collection, files)
+    _index_files(collection, files, tantivy_dir=tmp_path / "tantivy")
 
     # Register in CollectionManager so list_collections finds it
     mgr = CollectionManager()
