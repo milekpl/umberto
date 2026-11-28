@@ -694,6 +694,32 @@ class UnifiedIndexService:
         indexed = set(metadata.get("indexed_files", []))
         stats = metadata.get("indexed_file_stats")
 
+        if not indexed and self.qdrant is not None:
+            # Sidecar missing/empty: fall back to the file paths Qdrant
+            # already holds. Without this, "new only" with a lost sidecar
+            # treats the ENTIRE library as new (Zotero full-reindex
+            # incident, Nov 2026).
+            try:
+                qdrant_paths = self._scroll_indexed_files()
+            except Exception as exc:
+                logger.warning("Qdrant file-path fallback failed: %s", exc)
+                qdrant_paths = set()
+            if qdrant_paths:
+                logger.info(
+                    "Indexed-files sidecar empty — falling back to %d file "
+                    "paths already in Qdrant", len(qdrant_paths)
+                )
+                bootstrapped = {}
+                for f in qdrant_paths:
+                    try:
+                        st = os.stat(f)
+                    except OSError:
+                        continue
+                    bootstrapped[f] = {"mtime": st.st_mtime, "size": st.st_size}
+                indexed = set(qdrant_paths)
+                stats = bootstrapped
+                self._save_metadata(set(qdrant_paths), file_stats=bootstrapped)
+
         if indexed and stats is None:
             # One-time bootstrap for pre-incremental sidecars.
             bootstrapped = {}

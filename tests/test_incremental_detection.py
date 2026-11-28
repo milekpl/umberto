@@ -86,6 +86,7 @@ class TestGetNewOrChanged:
 
     def test_empty_sidecar_treats_all_as_new(self, tmp_path):
         svc = _service(tmp_path)
+        svc._scroll_indexed_files = lambda: set()  # Qdrant empty too
         a = _write(tmp_path / "a.txt")
         b = _write(tmp_path / "b.txt")
         assert svc.get_new_or_changed_files([a, b]) == [a, b]
@@ -195,3 +196,27 @@ class TestCliNewOnly:
         assert rc == 0
         assert calls["filter"] == ["/x/keep1.txt", "/x/skip1.txt"]
         assert calls["durable"] == ["/x/keep1.txt"]
+
+
+class TestMissingSidecarQdrantFallback:
+    """'New only' with an EMPTY/missing sidecar must fall back to the file
+    paths already present in Qdrant — never treat the whole library as new
+    (that is how the Zotero full-library incident started)."""
+
+    def test_empty_sidecar_falls_back_to_qdrant_paths(self, tmp_path):
+        svc = _service(tmp_path)
+        paths = {name: str(tmp_path / name) for name in ("a.txt", "b.txt", "new.txt")}
+        for name in paths:
+            (tmp_path / name).write_text("x")
+        # No sidecar exists (fresh tmp) — simulate what Qdrant contains.
+        svc._scroll_indexed_files = lambda: {paths["a.txt"], paths["b.txt"]}
+        got = svc.get_new_or_changed_files(
+            [paths["a.txt"], paths["b.txt"], paths["new.txt"]]
+        )
+        assert got == [paths["new.txt"]]
+
+    def test_empty_sidecar_no_qdrant_reports_all_new(self, tmp_path):
+        svc = _service(tmp_path)
+        svc.qdrant = None
+        got = svc.get_new_or_changed_files(["/c/a.txt"])
+        assert got == ["/c/a.txt"]

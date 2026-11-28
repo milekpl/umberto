@@ -188,6 +188,15 @@ class JobQueue:
             os.replace(tmp, self._path)
         self._cache = None  # Invalidate any cached read
 
+    def has_running_job(self, collection_name: str) -> bool:
+        """True if the queue still holds a job marked 'running' for this
+        collection — i.e. the previous worker died mid-job (crash/kill)."""
+        data = self._read()
+        return any(
+            j.get("collection") == collection_name and j.get("status") == "running"
+            for j in data.get("jobs", [])
+        )
+
     def enqueue(self, job: IndexingJob) -> None:
         with self._lock:
             with self._mutate() as data:
@@ -545,6 +554,20 @@ class IndexingWorker:
                     continue
                 checkpoint = cm.load_checkpoint()
                 if checkpoint and checkpoint.status == "in_progress":
+                    # Crash-recovery only: auto-resume when the previous
+                    # worker died MID-JOB (a job is still marked
+                    # 'running' in the queue). An in-progress checkpoint
+                    # without a running job is stale residue — resurrecting
+                    # it is how one unwanted full run kept re-indexing the
+                    # whole library for days (Zotero incident, Nov 2026).
+                    if not self._queue.has_running_job(collection.name):
+                        logger.info(
+                            "Found in-progress checkpoint for '%s' but no "
+                            "running job in the queue — leaving it untouched "
+                            "(stale; not a crash).",
+                            collection.name,
+                        )
+                        continue
                     logger.info(
                         "Found in-progress checkpoint for '%s' — queuing auto-resume job.",
                         collection.name,

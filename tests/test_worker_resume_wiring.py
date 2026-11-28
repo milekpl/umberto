@@ -58,6 +58,14 @@ class TestWorkerCheckpointDirs:
         queued = []
         worker._queue.prepend_job = lambda job: queued.append(job)
         _seed_checkpoint(data_dir, "col1", "/src", ["a.txt", "b.txt"], idx=0)
+        # New crash-recovery semantics: auto-resume only when the worker
+        # died mid-job, i.e. a job is still marked 'running' in the queue.
+        (tmp_path / "jobs.json").write_text(
+            '{"version": 1, "jobs": [{"job_id": "dead", "collection": "col1",'
+            ' "input_dir": "/src", "options": {}, "submitted_at": "now",'
+            ' "status": "running", "completed_at": null}]}',
+            encoding="utf-8",
+        )
         worker._on_startup()
         assert len(queued) == 1
         assert queued[0].collection == "col1"
@@ -186,3 +194,47 @@ class TestNewOnlySkipsStaleResume:
         worker._process_job(job)
         call = fake_service.index_documents_durable.call_args
         assert call.kwargs.get("resume") is True
+
+
+class TestAutoResumeOnlyCrashRecovery:
+    """Auto-resume must only fire when the worker died MID-JOB (a job is
+    still marked 'running'). An in-progress checkpoint with no running
+    job is stale residue and must NOT be resurrected — otherwise a single
+    unwanted full run keeps re-indexing the whole library for days
+    (Zotero incident, Nov 2026)."""
+
+    def _seed_queue(self, tmp_path, jobs):
+        import json
+        p = tmp_path / "jobs.json"
+        p.write_text(json.dumps({"version": 1, "jobs": jobs}), encoding="utf-8")
+        return p
+
+    def _read_queue(self, tmp_path):
+        import json
+        return json.loads((tmp_path / "jobs.json").read_text(encoding="utf-8"))["jobs"]
+
+    def _running_job(self, collection="col1"):
+        return {
+            "job_id": "dead-run", "collection": collection,
+            "input_dir": "/src", "options": {"new_only": False, "resume": True},
+            "submitted_at": "now", "status": "running", "completed_at": None,
+        }
+
+    def test_stale_checkpoint_without_running_job_is_not_resumed(self, tmp_path, monkeypatch):
+        worker, data_dir = _make_worker(tmp_path, monkeypatch)
+        _seed_checkpoint(data_dir, "col1", "/src", ["a.txt", "b.txt"], idx=0)
+        self._seed_queue(tmp_path, [])  # no running job — worker was simply idle
+        worker._on_startup()
+        jobs = self._read_queue(tmp_path)
+        assert jobs == [], f"no auto-resume expected, got: {[j['job_id'] for j in jobs]}"
+
+    def test_running_job_triggers_auto_resume(self, tmp_path, monkeypatch):
+        worker, data_dir = _make_worker(tmp_path, monkeypatch)
+        _seed_checkpoint(data_dir, "col1", "/src", ["a.txt", "b.txt"], idx=0)
+        self._seed_queue(tmp_path, [self._running_job()])  # worker died mid-job
+        worker._on_startup()
+        jobs = self._read_queue(tmp_path)
+        auto = [j for j in jobs if j["job_id"] != "dead-run" and j["status"] == "pending"]
+        assert len(auto) == 1
+        assert auto[0]["collection"] == "col1"
+        assert auto[0]["options"].get("resume") is True
