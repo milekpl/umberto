@@ -106,7 +106,26 @@ def start_service() -> tuple[bool, str]:
             # Poll exhausted — check one final time
             if is_service_running():
                 return True, ""
-            return False, "Service did not reach running state. Check the Windows Event Log."
+            # Report the last SCM exit code so the failure is actionable.
+            # Status tuple: (type, state, controls_accepted, exit_code, ...).
+            detail = ""
+            try:
+                status = win32serviceutil.QueryServiceStatus(_SERVICE_NAME)
+                exit_code = status[3] if len(status) > 3 else 0
+                if exit_code == 1077:
+                    detail = (
+                        " (SCM exit 1077: the registered service binary path "
+                        "is invalid — run 'Install service' again as "
+                        "Administrator to re-register the current Python path)"
+                    )
+                elif exit_code:
+                    detail = f" (SCM exit code {exit_code})"
+            except Exception:
+                pass
+            return False, (
+                "Service did not reach running state. Check the Windows "
+                "Event Log." + detail
+            )
         return False, (stderr or stdout or f"Exit code {result.returncode}").strip()
     except subprocess.TimeoutExpired:
         return False, "Command timed out"

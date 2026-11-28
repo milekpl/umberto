@@ -625,6 +625,41 @@ class IndexingWorker:
             new_only = options.get("new_only", True)
             batch_size = int(options.get("batch_size", 50))
 
+            # --- Embedding-model-change invalidation ---
+            # If the collection's embedding model changed since the sidecar
+            # baseline was written, every stored vector AND the mtime/size
+            # baselines are stale: a new_only run would skip all files
+            # ("0 indexed" right after switching models) and old-model
+            # vectors would keep polluting semantic search. Wipe the
+            # collection (Qdrant + Tantivy + sidecar + checkpoints) and
+            # force a full re-index.
+            try:
+                saved_meta = service._load_metadata()
+                saved_model = (
+                    saved_meta.get("embedding_model")
+                    if isinstance(saved_meta, dict)
+                    else None
+                )
+                if (
+                    isinstance(saved_model, str)
+                    and saved_model
+                    and saved_model != config.embedding_model
+                ):
+                    logger.warning(
+                        "Job %s: embedding model changed (%s -> %s); "
+                        "clearing collection '%s' and re-indexing ALL files",
+                        job.job_id, saved_model, config.embedding_model,
+                        job.collection,
+                    )
+                    service.clear()
+                    service.clear_checkpoints()
+                    new_only = False
+            except Exception as exc:
+                logger.warning(
+                    "Job %s: model-mismatch check failed: %s",
+                    job.job_id, exc,
+                )
+
             # --- Build file list ---
             if job.input_dir and os.path.isdir(job.input_dir):
                 all_files = _get_supported_files(job.input_dir)

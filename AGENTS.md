@@ -67,4 +67,17 @@ GPU-accelerated semantic document search application with keyword search fallbac
   indexes are excluded by design.
 - Keyword-index orphan handling: prune removes keyword entries; full
   rebuild available via Collections tab → Rebuild keywords (long operation).
+- Line endings are MIXED per file: streamlit_app.py / keyword_search.py /
+  worker_client.py are CRLF; qdrant_manager.py / indexing_worker.py are LF.
+  Auto-detect EOL per file before scripted patches (never assume).
+- Embedding-model change: the worker compares the sidecar's
+  `embedding_model` (data/qdrant/collections/<name>/index_metadata.json)
+  against the collection config at job start; on mismatch it clears the
+  collection (Qdrant + Tantivy + sidecar + checkpoints) and forces a full
+  re-index. Qdrant point IDs in live collections are mixed-scheme
+  (legacy uint + uuid5(NAMESPACE_URL, chunk_id)) — address points by
+  payload fields (chunk_id), never by computed IDs.
+- Windows service UmbertoIndexer is OPTIONAL (GUI auto-spawns an
+  in-process worker). Its SCM registration can go stale (exit 1077);
+  fix by Remove → Install service again (elevated).
 -->
