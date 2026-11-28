@@ -59,7 +59,8 @@ _GUI_TO_SEARCH_MODE: dict[str, str] = {
 }
 
 
-def _run_search(index_service, query: str, search_mode: str, top_k: int, offset: int):
+def _run_search(index_service, query: str, search_mode: str, top_k: int, offset: int,
+              query_filter: Optional[dict] = None):
     """Route a GUI search through UnifiedIndexService.search.
 
     Single code path for all modes: safe query construction, document-level
@@ -68,7 +69,65 @@ def _run_search(index_service, query: str, search_mode: str, top_k: int, offset:
     full-text passed the raw, unparsed user query straight to Tantivy.)
     """
     mode = _GUI_TO_SEARCH_MODE.get(search_mode, "hybrid")
-    return index_service.search(query, top_k=top_k, offset=offset, mode=mode)
+    return index_service.search(query, top_k=top_k, offset=offset, mode=mode,
+                                query_filter=query_filter)
+
+def _collect_metadata_filters(schema, raw_values: dict) -> dict:
+    """Convert raw GUI text inputs into a query_filter dict."""
+    out: dict = {}
+    for f in schema or []:
+        raw = (raw_values or {}).get(f.key, "")
+        if raw is None:
+            continue
+        raw = str(raw).strip()
+        if not raw:
+            continue
+        if getattr(f, "type", "text") == "integer":
+            try:
+                out[f.key] = int(raw)
+            except ValueError:
+                continue  # unparseable integer filter: skip, don't fail the search
+        else:
+            out[f.key] = raw
+    return out
+
+
+def _get_metadata_schema(collection_name: str) -> list:
+    """Metadata schema of a collection (best-effort; [] on any problem)."""
+    try:
+        col = _get_collection_manager().get_collection(collection_name)
+        return list(col.metadata_schema) if col else []
+    except Exception:
+        return []
+
+
+def _save_collection_metadata(collection_name: str, fields: list, sidecar_pattern: str) -> bool:
+    """Persist the edited metadata schema + sidecar pattern for a collection."""
+    from src.models.collection import MetadataField
+    try:
+        schema = []
+        for f in fields or []:
+            key = str(f.get("key", "")).strip()
+            if not key:
+                continue
+            ftype = f.get("type", "text")
+            fsource = f.get("source", "payload")
+            schema.append(MetadataField(
+                key=key,
+                label=str(f.get("label", "")).strip() or key,
+                type=ftype if ftype in ("text", "integer") else "text",
+                source=fsource if fsource in ("payload", "file_mtime_year", "sidecar") else "payload",
+                source_key=str(f.get("source_key", "")).strip(),
+            ))
+        _get_collection_manager().update_collection(
+            collection_name,
+            {"metadata_schema": schema, "sidecar_pattern": sidecar_pattern or ""},
+        )
+        _get_all_collections.clear()
+        return True
+    except Exception as e:
+        st.error(_t("Save failed: {error}", error=e))
+        return False
 
 _LANG_OPTIONS: dict[str, str] = {
     "en": "English",
@@ -862,8 +921,21 @@ with tab_search:
         horizontal=True,
     )
 
+    # Per-collection metadata filters (schema-driven; hidden when the
+    # collection declares no schema).
+    _meta_schema = _get_metadata_schema(selected_collection)
+    query_filter = None
+    if _meta_schema:
+        _raw_filters: dict = {}
+        with st.expander(_t("Metadata filters")):
+            for _mf in _meta_schema:
+                _raw_filters[_mf.key] = st.text_input(
+                    _mf.label or _mf.key, key=f"meta_filter_{_mf.key}")
+        query_filter = _collect_metadata_filters(_meta_schema, _raw_filters) or None
+
     # Reset to page 0 when the search identity changes
-    query_key = (selected_collection, search_mode, query)
+    query_key = (selected_collection, search_mode, query,
+                 tuple(sorted((query_filter or {}).items())))
     if query_key != st.session_state.get("_search_query_key"):
         # Clear any open full-text expanders from the previous search
         for k in list(st.session_state.keys()):
@@ -884,7 +956,8 @@ with tab_search:
                 # Single code path for all modes (see _run_search): doc-level
                 # dedup, safe query building, consistent chunk pagination.
                 results = _run_search(
-                    index_service, query, search_mode, _PAGE_SIZE, offset
+                    index_service, query, search_mode, _PAGE_SIZE, offset,
+                    query_filter=query_filter
                 )
 
         except Exception as e:
@@ -1140,6 +1213,44 @@ with tab_collections:
                             "icon": "✅",
                         }
                         st.rerun()
+
+                # Metadata schema editor (per-collection filterable fields)
+                with st.expander(_t("Metadata schema…")):
+                    st.caption(_t("Fields resolved at index time into filterable payload keys. Sources: payload (already in extraction metadata), file_mtime_year (year from the file timestamp), sidecar (JSON sidecar file)."))
+                    _sp = st.text_input(
+                        _t("Sidecar pattern"), value=col.sidecar_pattern or "",
+                        placeholder="{parent}/{stem}.json", key=f"meta_sidecar_{col.name}")
+                    _ss_key = f"mf_rows_{col.name}"
+                    if _ss_key not in st.session_state:
+                        st.session_state[_ss_key] = [
+                            {"key": _f.key, "type": _f.type, "source": _f.source, "source_key": _f.source_key}
+                            for _f in col.metadata_schema]
+                    _rows = st.session_state[_ss_key]
+                    for _i, _row in enumerate(_rows):
+                        _cA, _cB, _cC, _cD, _cE = st.columns([3, 2, 3, 2, 1])
+                        with _cA:
+                            _row["key"] = st.text_input(_t("Key"), value=_row.get("key", ""), key=f"mf_key_{col.name}_{_i}")
+                        with _cB:
+                            _row["type"] = st.selectbox(_t("Type"), ["text", "integer"],
+                                index=0 if _row.get("type") == "text" else 1, key=f"mf_type_{col.name}_{_i}")
+                        with _cC:
+                            _srcs = ["payload", "file_mtime_year", "sidecar"]
+                            _row["source"] = st.selectbox(_t("Source"), _srcs,
+                                index=_srcs.index(_row.get("source", "payload")) if _row.get("source", "payload") in _srcs else 0,
+                                key=f"mf_src_{col.name}_{_i}")
+                        with _cD:
+                            _row["source_key"] = st.text_input(_t("Sidecar key"), value=_row.get("source_key", ""), key=f"mf_sk_{col.name}_{_i}")
+                        with _cE:
+                            if st.button(_t("Remove"), key=f"mf_del_{col.name}_{_i}"):
+                                _rows.pop(_i)
+                                st.rerun()
+                    if st.button(_t("Add field"), key=f"mf_add_{col.name}"):
+                        _rows.append({"key": "", "type": "text", "source": "payload", "source_key": ""})
+                        st.rerun()
+                    if st.button(_t("Save schema"), key=f"mf_save_{col.name}"):
+                        if _save_collection_metadata(col.name, _rows, _sp):
+                            st.session_state.pop(_ss_key, None)
+                            st.rerun()
 
                 st.divider()
 

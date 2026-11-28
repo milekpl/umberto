@@ -155,6 +155,10 @@ class CollectionManager:
             collection.description = updates['description']
         if 'embedding_model' in updates:
             collection.embedding_model = updates['embedding_model']
+        if 'metadata_schema' in updates:
+            collection.metadata_schema = updates['metadata_schema']
+        if 'sidecar_pattern' in updates:
+            collection.sidecar_pattern = updates['sidecar_pattern']
 
         # Name change requires special handling
         if 'name' in updates and updates['name'] != name:

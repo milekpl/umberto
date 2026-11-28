@@ -128,3 +128,109 @@ class TestRunSearchRouting:
 # Run tests with: pytest tests/test_gui.py -v --tb=short
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+# ---------------------------------------------------------------------------
+# Per-collection metadata schema: GUI helpers (TDD)
+# ---------------------------------------------------------------------------
+
+class TestRunSearchQueryFilter:
+    def test_run_search_passes_query_filter(self):
+        class FakeService:
+            def search(self, query, top_k=None, offset=0, mode="hybrid", query_filter=None):
+                self.captured = dict(
+                    query=query, top_k=top_k, offset=offset, mode=mode,
+                    query_filter=query_filter)
+                return []
+        svc = FakeService()
+        streamlit_app._run_search(svc, "q", "hybrid", 10, 0, query_filter={"year": 2020})
+        assert svc.captured["query_filter"] == {"year": 2020}
+
+    def test_run_search_no_filter_by_default(self):
+        class FakeService:
+            def search(self, query, top_k=None, offset=0, mode="hybrid", query_filter=None):
+                self.captured = query_filter
+                return []
+        svc = FakeService()
+        streamlit_app._run_search(svc, "q", "fulltext", 10, 0)
+        assert svc.captured is None
+
+
+class TestCollectMetadataFilters:
+    def test_integer_parsed_empty_dropped(self):
+        from src.models.collection import MetadataField
+        schema = [
+            MetadataField(key="year", type="integer"),
+            MetadataField(key="venue", type="text"),
+        ]
+        out = streamlit_app._collect_metadata_filters(schema, {"year": "2020", "venue": ""})
+        assert out == {"year": 2020}
+
+    def test_bad_integer_skipped(self):
+        from src.models.collection import MetadataField
+        schema = [MetadataField(key="year", type="integer")]
+        assert streamlit_app._collect_metadata_filters(schema, {"year": "not-a-year"}) == {}
+
+    def test_no_schema_no_filters(self):
+        assert streamlit_app._collect_metadata_filters([], {"anything": "x"}) == {}
+
+
+class TestSaveCollectionMetadata:
+    def test_save_writes_schema_and_pattern(self, monkeypatch):
+        from src.models.collection import MetadataField
+
+        class FakeCol:
+            name = "MyCol"
+            metadata_schema = []
+            sidecar_pattern = ""
+
+        class FakeCM:
+            def __init__(self):
+                self.col = FakeCol()
+
+            def get_collection(self, name):
+                return self.col
+
+            def update_collection(self, name, updates):
+                if "metadata_schema" in updates:
+                    self.col.metadata_schema = updates["metadata_schema"]
+                if "sidecar_pattern" in updates:
+                    self.col.sidecar_pattern = updates["sidecar_pattern"]
+                return True
+
+        cm = FakeCM()
+        monkeypatch.setattr(streamlit_app, "_get_collection_manager", lambda: cm)
+        ok = streamlit_app._save_collection_metadata(
+            "MyCol",
+            [{"key": "year", "type": "integer", "source": "file_mtime_year", "source_key": ""}],
+            "{parent}/{stem}.json",
+        )
+        assert ok is True
+        assert cm.col.sidecar_pattern == "{parent}/{stem}.json"
+        assert len(cm.col.metadata_schema) == 1
+        assert isinstance(cm.col.metadata_schema[0], MetadataField)
+        assert cm.col.metadata_schema[0].key == "year"
+
+
+class TestGetMetadataSchema:
+    def test_returns_schema_for_collection(self, monkeypatch):
+        from src.models.collection import MetadataField
+
+        class FakeCol:
+            metadata_schema = [MetadataField(key="year", type="integer")]
+
+        class FakeCM:
+            def get_collection(self, name):
+                return FakeCol()
+
+        monkeypatch.setattr(streamlit_app, "_get_collection_manager", lambda: FakeCM())
+        schema = streamlit_app._get_metadata_schema("MyCol")
+        assert schema and schema[0].key == "year"
+
+    def test_missing_collection_gives_empty(self, monkeypatch):
+        class FakeCM:
+            def get_collection(self, name):
+                return None
+
+        monkeypatch.setattr(streamlit_app, "_get_collection_manager", lambda: FakeCM())
+        assert streamlit_app._get_metadata_schema("Nope") == []
