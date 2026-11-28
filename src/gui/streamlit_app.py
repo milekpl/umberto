@@ -362,6 +362,21 @@ _I18N_PL: dict[str, str] = {
     "Save Qdrant settings": "Zapisz ustawienia Qdrant",
     "Saved. Restart the app to apply.": "Zapisano. Uruchom aplikację ponownie, aby zastosować zmiany.",
     "Save failed: {error}": "Zapis nie powiódł się: {error}",
+    "Worker diagnostics": "Diagnostyka workera",
+    "Status file written {age} ago": "Plik statusu zapisany {age} temu",
+    "No status file yet (worker has not run)": "Brak pliku statusu (worker jeszcze nie działał)",
+    "Worker log is empty": "Dziennik workera jest pusty",
+    "Collection stats": "Statystyki kolekcji",
+    "Show stats": "Pokaż statystyki",
+    "Qdrant is not reachable — point counts unavailable": "Qdrant jest niedostępny — liczebnik punktów niedostępny",
+    "Backup & restore": "Kopia zapasowa i przywracanie",
+    "Backs up collections, jobs, worker status, settings, and per-document metadata sidecars. Qdrant and full-text indexes are NOT included (they can be rebuilt).": "Kopia obejmuje kolekcje, zadania, status workera, ustawienia i metadane sidecar dokumentów. Indeksy Qdrant i pełnotekstowe NIE są uwzględnione (można je odbudować).",
+    "Download backup (.zip)": "Pobierz kopię zapasową (.zip)",
+    "Restore from backup (.zip)": "Przywróć z kopii zapasowej (.zip)",
+    "I understand this overwrites the current collections/jobs/status/settings metadata": "Rozumiem, że nadpisze to biecące metadane kolekcji/zadań/statusu/ustawień",
+    "Restore": "Przywróć",
+    "Restored {n} files. Restart the app to pick them up.": "Przywrócono {n} plików. Uruchom aplikację ponownie, aby je załadować.",
+    "Restore failed: {error}": "Przywracanie nie powiodło się: {error}",
 }
 
 
@@ -972,6 +987,36 @@ with st.sidebar:
                 else:
                     st.error(f"Failed to install service: {err}")
 
+    # ------------------------------------------------------------------
+    # Worker diagnostics (status file age + recent worker log lines)
+    # ------------------------------------------------------------------
+    with st.expander(_t("Worker diagnostics")):
+        import time as _time
+        try:
+            from src.config import STATUS_FILE as _STATUS_FILE
+            _age_s = int(_time.time() - _STATUS_FILE.stat().st_mtime)
+            if _age_s >= 3600:
+                _age = f"{_age_s // 3600}h {(_age_s % 3600) // 60}m"
+            elif _age_s >= 60:
+                _age = f"{_age_s // 60}m {_age_s % 60}s"
+            else:
+                _age = f"{_age_s}s"
+            st.caption(_t("Status file written {age} ago", age=_age))
+        except (FileNotFoundError, OSError):
+            st.caption(_t("No status file yet (worker has not run)"))
+        _log_path = _APP_DATA_DIR / "worker_stderr.log"
+        if not _log_path.is_file():
+            _log_path = _APP_DATA_DIR / "worker_stdout.log"
+        if _log_path.is_file():
+            try:
+                _log_lines = [l for l in _log_path.read_text(encoding="utf-8", errors="replace").splitlines() if l.strip()]
+                if _log_lines:
+                    st.code("\n".join(_log_lines[-8:]), language=None)
+                else:
+                    st.caption(_t("Worker log is empty"))
+            except OSError:
+                pass
+
 # ---------------------------------------------------------------------------
 # Main content
 # ---------------------------------------------------------------------------
@@ -1420,6 +1465,37 @@ with tab_collections:
         else:
             st.error(_t("Please enter a collection name"))
 
+    # ------------------------------------------------------------------
+    # Per-collection stats (Qdrant point counts + metadata sidecar counts)
+    # ------------------------------------------------------------------
+    st.divider()
+    st.subheader(_t("Collection stats"))
+    if st.button(_t("Show stats"), key="show_col_stats"):
+        _stats_rows = []
+        _qc = None
+        try:
+            from qdrant_client import QdrantClient
+            _qc = QdrantClient(url=_QDRANT_URL, api_key=_QDRANT_API_KEY or None, timeout=10)
+        except Exception:
+            pass
+        for col in collection_manager.get_collections():
+            _row = {"Collection": col.name}
+            if _qc is not None:
+                try:
+                    _cnt = _qc.count(col.namespace, exact=True).count
+                    _row["Qdrant points"] = f"{_cnt:,}"
+                except Exception:
+                    _row["Qdrant points"] = "-"
+            else:
+                _row["Qdrant points"] = "-"
+            _side_dir = _INDEX_METADATA_DIR / col.name
+            _row["Metadata sidecars"] = str(len(list(_side_dir.glob("*.json")))) if _side_dir.is_dir() else "0"
+            _stats_rows.append(_row)
+        if _stats_rows:
+            st.table(_stats_rows)
+        if _qc is None:
+            st.warning(_t("Qdrant is not reachable \u2014 point counts unavailable"))
+
 # ---------------------------------------------------------------------------
 # Settings Tab
 # ---------------------------------------------------------------------------
@@ -1474,6 +1550,31 @@ with tab_settings:
         if st.button(_t("Save Qdrant settings"), key="settings_save_qdrant", type="primary"):
             if _save_qdrant_settings(_q_url, _q_key):
                 st.success(_t("Saved. Restart the app to apply."))
+
+    # ------------------------------------------------------------------
+    # Backup & restore (metadata only — indexes excluded)
+    # ------------------------------------------------------------------
+    st.divider()
+    st.subheader(_t("Backup & restore"))
+    st.caption(_t("Backs up collections, jobs, worker status, settings, and per-document metadata sidecars. Qdrant and full-text indexes are NOT included (they can be rebuilt)."))
+    from src.services.backup_service import make_backup_zip, restore_from_zip
+    from datetime import datetime as _datetime
+    _backup_bytes = make_backup_zip(_APP_DATA_DIR, settings_file=_SETTINGS_FILE)
+    st.download_button(
+        _t("Download backup (.zip)"),
+        data=_backup_bytes,
+        file_name=f"umberto_backup_{_datetime.now().strftime('%Y%m%d_%H%M%S')}.zip",
+        mime="application/zip",
+    )
+    _restore_up = st.file_uploader(_t("Restore from backup (.zip)"), type=["zip"], key="backup_restore_uploader")
+    if _restore_up is not None:
+        _restore_ok = st.checkbox(_t("I understand this overwrites the current collections/jobs/status/settings metadata"), key="backup_restore_confirm")
+        if st.button(_t("Restore"), key="backup_restore_btn", disabled=not _restore_ok):
+            try:
+                _n = restore_from_zip(_restore_up.getvalue(), _APP_DATA_DIR, settings_file=_SETTINGS_FILE)
+                st.success(_t("Restored {n} files. Restart the app to pick them up.", n=_n))
+            except Exception as _e:
+                st.error(_t("Restore failed: {error}", error=_e))
 
 # Footer
 st.divider()

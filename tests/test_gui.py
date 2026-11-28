@@ -30,6 +30,8 @@ def test_get_collections_list_monkeypatch(monkeypatch):
             return ["default_collection"]
 
     monkeypatch.setattr(streamlit_app, "_get_collection_manager", lambda: FakeCollectionManager())
+    # module-level sidebar code warms the lru_cache at import time — clear it
+    streamlit_app._get_collections_list.clear()
 
     assert streamlit_app._get_collections_list() == ["default_collection"]
 
@@ -40,6 +42,8 @@ def test_get_active_collection_monkeypatch(monkeypatch):
             return "default_collection"
 
     monkeypatch.setattr(streamlit_app, "_get_collection_manager", lambda: FakeCollectionManager())
+    # module-level sidebar code warms the lru_cache at import time — clear it
+    streamlit_app._get_active_collection.clear()
 
     assert streamlit_app._get_active_collection() == "default_collection"
 
