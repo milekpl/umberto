@@ -383,7 +383,7 @@ class QdrantManager:
         self,
         embeddings: List[List[float]],
         payloads: List[Dict[str, Any]],
-        batch_size: int = 64,
+        batch_size: int = 512,
         point_ids: Optional[List[str]] = None,
     ) -> Tuple[int, int]:
         """
@@ -392,7 +392,10 @@ class QdrantManager:
         Args:
             embeddings: List of embedding vectors
             payloads: List of metadata payloads (aligned with embeddings)
-            batch_size: Batch size for efficient insertion
+            batch_size: Points per upsert RPC. 512 keeps a 1k-point batch to
+                ~2 PUTs instead of ~17 (each PUT is one HTTP round-trip on a
+                live server; payload at 384 dims is ~2MB JSON — well within
+                Qdrant's limits).
             point_ids: Optional list of point IDs (use chunk_id for deduplication).
                        If None, generates random UUIDs (creates duplicates on re-index).
 

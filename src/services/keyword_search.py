@@ -64,6 +64,11 @@ class TantivySearch:
     Thread-safe for concurrent operations.
     """
 
+    # Max chunk_ids per OR-query delete. One query op scales with matched
+    # docs, not terms, so batching keeps the write path off the per-term
+    # storm; 512 keeps each TQL string well under parser limits.
+    _DELETE_QUERY_CHUNK = 512
+
     def __init__(
         self,
         index_dir: str = _DEFAULT_TANTIVY_DIR,
@@ -263,14 +268,25 @@ class TantivySearch:
                     added += 1
                 return added
 
-            # First, delete existing documents with same chunk_id to avoid duplicates.
-            # Delete + insert share a single writer so there is only one commit
-            # instead of two.
+            # First, delete existing documents with same chunk_id to avoid
+            # duplicates. Delete + insert share a single writer so there is
+            # only one commit instead of two.
+            #
+            # Deletion strategy: one OR-query per 512 chunk_ids instead of one
+            # delete op per chunk_id. On a large index the per-term storm
+            # (3,500+ ops per batch) dominated the write path; a query op
+            # scales with matched docs, not with the number of terms.
             with self._index.writer() as writer:
                 chunk_ids = [doc.get("chunk_id", "") for doc in docs if doc.get("chunk_id")]
                 deleted = 0
-                for chunk_id in chunk_ids:
-                    deleted += writer.delete_documents_by_term("chunk_id", chunk_id)
+                for start in range(0, len(chunk_ids), self._DELETE_QUERY_CHUNK):
+                    group = chunk_ids[start : start + self._DELETE_QUERY_CHUNK]
+                    # Quote each value so any future special characters in a
+                    # chunk_id can't break the TQL parse.
+                    query = " OR ".join(f'chunk_id:"{cid}"' for cid in group)
+                    deleted += writer.delete_documents_by_query(
+                        self._index.parse_query(query)
+                    )
                 if deleted > 0:
                     logger.info(f"Removed {deleted} stale docs for {len(chunk_ids)} chunk_ids before re-indexing")
 

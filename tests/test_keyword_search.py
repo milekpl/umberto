@@ -81,6 +81,32 @@ class TestDeletion:
         results = ts.search("rewritten", limit=5)
         assert len(results) == 1
 
+    def test_readd_more_chunk_ids_than_one_or_query_chunk(self, temp_tantivy_dir):
+        """Re-adding more chunk_ids than a single OR-query delete chunk (512)
+        still leaves exactly one copy per chunk_id — covers the chunk boundary."""
+        ts = TantivySearch(index_dir=str(temp_tantivy_dir))
+        n = 700
+        ts.add_documents([
+            _doc(doc_id=f"doc_{i:03d}", chunk_id=f"k_{i:04d}", text=f"original version {i}")
+            for i in range(n)
+        ])
+        ts.add_documents([
+            _doc(doc_id=f"doc_{i:03d}", chunk_id=f"k_{i:04d}", text=f"rewritten version {i}")
+            for i in range(n)
+        ])
+
+        searcher = _searcher(ts)
+        assert searcher.num_docs == n, (
+            f"{searcher.num_docs} docs after re-adding {n} chunk_ids — "
+            "stale copies survived the batched OR-query delete"
+        )
+        # spot-check across the 512-term chunk boundary
+        for probe in (0, 1, 511, 512, n - 1):
+            r = searcher.search(
+                ts._index.parse_query(f'chunk_id:"k_{probe:04d}"'), 10
+            )
+            assert len(r.hits) == 1, f"chunk_id k_{probe:04d} appears {len(r.hits)} times"
+
     def test_delete_by_doc_id_removes_all_chunks(self, temp_tantivy_dir):
         ts = TantivySearch(index_dir=str(temp_tantivy_dir))
         doc = "doc_a1b2c3d4e5f6"

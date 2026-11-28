@@ -85,6 +85,28 @@ class TestUpsertNonblocking:
             )
 
 
+class TestUpsertRpcBatching:
+    def test_large_upsert_uses_few_rpc_calls(self):
+        from unittest.mock import MagicMock
+
+        client = MagicMock()
+        mgr = _mgr_with_fake_client(client)
+        mgr.config.vector_size = 2
+
+        n = 2048
+        mgr.upsert_embeddings([[0.1, 0.2]] * n, [{"i": i} for i in range(n)])
+
+        # 2048 points must NOT fan out into 2048/64 = 32 PUTs (~1s of RPC
+        # overhead per batch on a live server). Default batching should keep
+        # the RPC count in single digits.
+        assert client.upsert.call_count <= 4, (
+            f"{client.upsert.call_count} upsert RPCs for {n} points — "
+            "default batch_size is too small; batch ~512 points per RPC"
+        )
+        total = sum(len(c.kwargs["points"]) for c in client.upsert.call_args_list)
+        assert total == n, "every point must be sent exactly once"
+
+
 class TestCloseNonblocking:
     def test_close_does_not_flush(self):
         from unittest.mock import MagicMock
