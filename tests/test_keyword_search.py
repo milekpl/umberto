@@ -174,3 +174,54 @@ class TestMetadataFields:
         assert hit_docs, "expected a hit for 'modern'"
         year = hit_docs[0].get_first("publication_year")
         assert year == 2024, f"publication_year should be stored as int, got {type(year).__name__}: {year!r}"
+
+
+# ---------------------------------------------------------------------------
+# Schema marker: clear() must preserve the marker; missing marker must not
+# wipe an existing (non-empty) index (data-loss guard, TDD).
+# ---------------------------------------------------------------------------
+
+import shutil as _shutil
+
+
+class TestSchemaMarkerIntegrity:
+    def _make_index_with_docs(self, tmp_path, n=3):
+        from src.services.keyword_search import TantivySearch
+        ts = TantivySearch(index_dir=str(tmp_path / "idx"))
+        for i in range(n):
+            ts.add_document({
+                "uuid": f"u{i}", "doc_id": f"d{i}", "chunk_id": f"c{i}",
+                "file_path": f"/x/f{i}.txt", "title": f"t{i}",
+                "text": f"marker probe text {i}",
+            })
+        return ts
+
+    def test_clear_writes_schema_marker(self, tmp_path):
+        from src.services.keyword_search import INDEX_SCHEMA_VERSION
+        ts = self._make_index_with_docs(tmp_path)
+        assert ts.clear() is True
+        marker = tmp_path / "idx" / ".umberto_schema_version"
+        assert marker.exists(), "clear() must leave the schema marker in place"
+        assert int(marker.read_text(encoding="utf-8").strip()) == INDEX_SCHEMA_VERSION
+
+    def test_missing_marker_does_not_wipe_existing_data(self, tmp_path):
+        from src.services.keyword_search import TantivySearch
+        ts = self._make_index_with_docs(tmp_path, n=3)
+        del ts  # release writer
+        marker = tmp_path / "idx" / ".umberto_schema_version"
+        assert marker.exists()
+        marker.unlink()  # simulate the post-clear() / legacy no-marker state
+        ts2 = TantivySearch(index_dir=str(tmp_path / "idx"))
+        hits = ts2.search("marker probe text", limit=10)
+        assert len(hits) == 3, "missing marker must NOT wipe an existing non-empty index"
+
+    def test_mismatched_marker_still_wipes(self, tmp_path):
+        from src.services.keyword_search import TantivySearch, INDEX_SCHEMA_VERSION
+        ts = self._make_index_with_docs(tmp_path, n=3)
+        del ts
+        marker = tmp_path / "idx" / ".umberto_schema_version"
+        marker.write_text("1", encoding="utf-8")  # old schema version
+        ts2 = TantivySearch(index_dir=str(tmp_path / "idx"))
+        hits = ts2.search("marker probe text", limit=10)
+        assert len(hits) == 0, "a mismatched (older) marker must still trigger the wipe"
+        assert int(marker.read_text(encoding="utf-8").strip()) == INDEX_SCHEMA_VERSION

@@ -138,7 +138,7 @@ class TantivySearch:
                         stored_version = int(marker.read_text(encoding="utf-8").strip())
                     except (ValueError, OSError):
                         stored_version = None
-                if stored_version != INDEX_SCHEMA_VERSION:
+                if stored_version is not None and stored_version != INDEX_SCHEMA_VERSION:
                     logger.warning(
                         "Tantivy index at %s has schema version %s (need %s); "
                         "wiping and rebuilding the keyword index.",
@@ -146,6 +146,18 @@ class TantivySearch:
                     )
                     shutil.rmtree(self.index_dir, ignore_errors=True)
                     self.index_dir.mkdir(parents=True, exist_ok=True)
+                elif stored_version is None:
+                    # No marker at all (e.g. left behind by a clear() path that
+                    # predates the marker). Never wipe an existing NON-EMPTY
+                    # index on a missing marker — that destroyed a 1.3M-doc
+                    # production index on 2026-11-28. The marker is stamped
+                    # below; genuinely legacy indexes get a loud warning
+                    # instead of silent data loss.
+                    logger.warning(
+                        "Tantivy index at %s has no schema marker; keeping "
+                        "existing data and stamping the current schema version.",
+                        self.index_dir,
+                    )
 
             if self.index_dir.exists() and any(self.index_dir.iterdir()):
                 try:
@@ -600,6 +612,11 @@ class TantivySearch:
 
                 # Recreate index
                 self._index = self._tantivy.Index(self._schema, path=str(self.index_dir))
+                # Stamp the schema marker so the next open does not treat the
+                # freshly cleared index as "no marker" (see wipe logic above).
+                (self.index_dir / _SCHEMA_MARKER).write_text(
+                    str(INDEX_SCHEMA_VERSION), encoding="utf-8"
+                )
                 logger.info("Tantivy index cleared")
                 return True
         except Exception as e:
