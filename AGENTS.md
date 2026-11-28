@@ -54,4 +54,17 @@ GPU-accelerated semantic document search application with keyword search fallbac
 - PyTorch 2.0+ - ML/embeddings
 - Tantivy - Keyword search engine
 
-<!-- MANUAL: -->
+<!-- MANUAL:
+- After changing `src/config.py` or any imported module while the Streamlit
+  app runs, do a FULL restart (Ctrl+C + rerun). Hot-reload re-executes the
+  app script but leaves stale modules in `sys.modules` (ImportError).
+- `src/gui/streamlit_app.py` and `src/services/keyword_search.py` are CRLF;
+  patch with CRLF anchors and verify lone-LF == 0 afterwards.
+- Polish UI strings live in `_I18N_PL` inside `streamlit_app.py`; every new
+  `_t()` literal needs a PL entry (audit pattern: compare raw `_t("…")`
+  literals vs dict keys, ast.literal_eval both sides).
+- `src/services/backup_service.py` — metadata-only backup/restore (zip);
+  indexes are excluded by design.
+- Keyword-index orphan handling: prune removes keyword entries; full
+  rebuild available via Collections tab → Rebuild keywords (long operation).
+-->
