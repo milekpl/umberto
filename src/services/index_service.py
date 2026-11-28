@@ -1098,6 +1098,85 @@ class UnifiedIndexService:
         # Batched indexing for multiple documents
         return self._index_documents_batched(file_paths, progress_callback)
 
+    # Parallel extraction worker count. PDF/text extraction releases the GIL
+    # (pdf_oxide is Rust), so a small thread pool overlaps I/O-bound and
+    # native extraction across files. Measured ~3.3x on 4 real PDFs.
+    EXTRACT_MAX_WORKERS = 8
+
+    def _extract_one_file(self, file_path: str):
+        """
+        Extract + chunk a single file. Runs in a worker thread.
+
+        Returns (file_path, doc_result, chunks, extracted, doc_id).
+        ``chunks``/``extracted``/``doc_id`` are None unless extraction fully
+        succeeded (chunks non-empty). All exceptions are captured into the
+        IndexedDocument result — workers never raise.
+        """
+        stem = Path(file_path).stem
+        try:
+            extracted = self.extractor.extract(file_path)
+            if not extracted.success:
+                logger.warning(f"Failed to extract: {file_path} - {extracted.error}")
+                return file_path, IndexedDocument(
+                    doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
+                    file_path=file_path,
+                    title=stem,
+                    chunk_count=0,
+                    processing_time_ms=0,
+                    success=False,
+                    error=extracted.error,
+                ), None, None, None
+
+            doc_id = f"doc_{hashlib.md5(file_path.encode()).hexdigest()[:12]}"
+
+            chunker = TextChunker(
+                chunk_size=self.config.chunk_size,
+                chunk_overlap=self.config.chunk_overlap
+            )
+            chunks = chunker.chunk_with_metadata(
+                text=extracted.text,
+                doc_id=doc_id,
+                file_path=file_path,
+                title=extracted.title or stem,
+            )
+
+            if not chunks:
+                return file_path, IndexedDocument(
+                    doc_id=doc_id,
+                    file_path=file_path,
+                    title=extracted.title or stem,
+                    chunk_count=0,
+                    processing_time_ms=0,
+                    success=False,
+                    error="No content extracted",
+                ), None, None, None
+
+            # Content hash for dedup
+            content_hash = hashlib.md5(extracted.text.encode("utf-8", errors="replace")).hexdigest()
+            for c in chunks:
+                c["content_hash"] = content_hash
+
+            result = IndexedDocument(
+                doc_id=doc_id,
+                file_path=file_path,
+                title=extracted.title or stem,
+                chunk_count=len(chunks),
+                processing_time_ms=0,
+                success=True,
+            )
+            return file_path, result, chunks, extracted, doc_id
+
+        except Exception as e:
+            return file_path, IndexedDocument(
+                doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
+                file_path=file_path,
+                title=stem,
+                chunk_count=0,
+                processing_time_ms=0,
+                success=False,
+                error=str(e),
+            ), None, None, None
+
     def _index_documents_batched(
         self, file_paths: List[str], progress_callback=None
     ) -> List[IndexedDocument]:
@@ -1105,13 +1184,14 @@ class UnifiedIndexService:
         Index multiple documents in batches for better GPU utilization.
 
         Flow:
-        1. Extract text from all documents
+        1. Extract text from all documents (parallel thread pool)
         2. Chunk all documents
         3. Generate embeddings for ALL chunks in one batch
         4. Store in Qdrant/Tantivy
         """
         import numpy as np
         import traceback
+        from concurrent.futures import ThreadPoolExecutor, as_completed
 
         try:
             results = []
@@ -1124,91 +1204,37 @@ class UnifiedIndexService:
 
             logger.info(f"Starting batch indexing of {total} documents")
 
-            # Step 1: Extract and chunk all documents
-            for i, file_path in enumerate(file_paths):
-                try:
-                    if not self.extractor:
-                        doc_results[file_path] = IndexedDocument(
-                            doc_id="",
-                            file_path=file_path,
-                            title=Path(file_path).stem,
-                            chunk_count=0,
-                            processing_time_ms=0,
-                            success=False,
-                            error="Extractor not initialized",
-                        )
-                        continue
-
-                    logger.debug(f"Processing file: {file_path}")
-                    extracted = self.extractor.extract(file_path)
-                    if not extracted.success:
-                        logger.warning(f"Failed to extract: {file_path} - {extracted.error}")
-                        doc_results[file_path] = IndexedDocument(
-                            doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
-                            file_path=file_path,
-                            title=Path(file_path).stem,
-                            chunk_count=0,
-                            processing_time_ms=0,
-                            success=False,
-                            error=extracted.error,
-                        )
-                        continue
-
-                    doc_id = f"doc_{hashlib.md5(file_path.encode()).hexdigest()[:12]}"
-
-                    chunker = TextChunker(
-                        chunk_size=self.config.chunk_size,
-                        chunk_overlap=self.config.chunk_overlap
-                    )
-                    chunks = chunker.chunk_with_metadata(
-                        text=extracted.text,
-                        doc_id=doc_id,
-                        file_path=file_path,
-                        title=extracted.title or Path(file_path).stem,
-                    )
-
-                    if not chunks:
-                        doc_results[file_path] = IndexedDocument(
-                            doc_id=doc_id,
-                            file_path=file_path,
-                            title=extracted.title or Path(file_path).stem,
-                            chunk_count=0,
-                            processing_time_ms=0,
-                            success=False,
-                            error="No content extracted",
-                        )
-                        continue
-
-                    # Content hash for dedup
-                    content_hash = hashlib.md5(extracted.text.encode("utf-8", errors="replace")).hexdigest()
-                    for c in chunks:
-                        c["content_hash"] = content_hash
-
-                    all_chunks.extend(chunks)
-                    all_extracted.append((file_path, extracted, doc_id))
-
+            # Step 1: Extract and chunk all documents (parallel — extraction
+            # releases the GIL; results merged in the main thread).
+            if not self.extractor:
+                for i, file_path in enumerate(file_paths):
                     doc_results[file_path] = IndexedDocument(
-                        doc_id=doc_id,
-                        file_path=file_path,
-                        title=extracted.title or Path(file_path).stem,
-                        chunk_count=len(chunks),
-                        processing_time_ms=0,
-                        success=True,
-                    )
-
-                except Exception as e:
-                    doc_results[file_path] = IndexedDocument(
-                        doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
+                        doc_id="",
                         file_path=file_path,
                         title=Path(file_path).stem,
                         chunk_count=0,
                         processing_time_ms=0,
                         success=False,
-                        error=str(e),
+                        error="Extractor not initialized",
                     )
-
-                if progress_callback:
-                    progress_callback(i + 1, total)
+                    if progress_callback:
+                        progress_callback(i + 1, total)
+            else:
+                max_workers = min(self.EXTRACT_MAX_WORKERS, total)
+                completed = 0
+                with ThreadPoolExecutor(
+                    max_workers=max_workers, thread_name_prefix="extract"
+                ) as pool:
+                    futures = [pool.submit(self._extract_one_file, fp) for fp in file_paths]
+                    for fut in as_completed(futures):
+                        file_path, doc_result, chunks, extracted, doc_id = fut.result()
+                        doc_results[file_path] = doc_result
+                        if chunks is not None:
+                            all_chunks.extend(chunks)
+                            all_extracted.append((file_path, extracted, doc_id))
+                        completed += 1
+                        if progress_callback:
+                            progress_callback(completed, total)
 
             if not all_chunks:
                 return [doc_results[f] for f in file_paths]
