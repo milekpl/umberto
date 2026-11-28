@@ -100,7 +100,11 @@ class TestPruneBatched:
         svc._save_metadata.assert_not_called()
         assert result == {
             "checked": 1,
+            "missing": 0,
+            "duplicate_of_live": 0,
+            "gone": 0,
             "deleted": 0,
             "failed": 0,
+            "dry_run": False,
             "errors": [],
         }

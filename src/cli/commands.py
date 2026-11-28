@@ -420,9 +420,23 @@ def _cmd_prune(args) -> int:
     """Prune orphaned documents (files no longer on disk)."""
     from src.services.index_service import UnifiedIndexService, IndexConfig
     from datetime import datetime
+    import json as _json
 
     collection_name = getattr(args, 'collection', 'umberto')
-    print(f"Umberto — Prune Orphans")
+    dry_run = bool(getattr(args, 'dry_run', False))
+
+    if getattr(args, 'json', False):
+        # Machine-readable: still run, but emit only the result JSON.
+        config = IndexConfig()
+        config.collection_name = collection_name
+        config.skip_embedding = True
+        svc = UnifiedIndexService(config)
+        result = svc.prune_orphans(dry_run=dry_run)
+        svc.close()
+        print(_json.dumps(result, indent=2))
+        return 0
+
+    print(f"Umberto — Prune Orphans{' (dry run)' if dry_run else ''}")
     print(f"  Collection: {collection_name}")
     print("=" * 40)
 
@@ -435,11 +449,17 @@ def _cmd_prune(args) -> int:
         print(f"  Checking {p}/{t}...", end="\r")
 
     print("Scanning for orphaned files...")
-    result = svc.prune_orphans(progress_callback=progress)
+    result = svc.prune_orphans(progress_callback=progress, dry_run=dry_run)
     print()
-    print(f"  Checked: {result['checked']}")
-    print(f"  Deleted: {result['deleted']}")
-    print(f"  Failed:  {result['failed']}")
+    print(f"  Checked:  {result['checked']}")
+    print(f"  Missing:  {result['missing']}"
+          f"  (duplicates of live files: {result['duplicate_of_live']},"
+          f" gone: {result['gone']})")
+    if dry_run:
+        print("  Dry run — nothing deleted. Re-run without --dry-run to prune.")
+    else:
+        print(f"  Deleted:  {result['deleted']}")
+        print(f"  Failed:   {result['failed']}")
     if result["errors"]:
         print(f"  Errors:")
         for e in result["errors"][:5]:
@@ -718,6 +738,29 @@ def create_parser() -> argparse.ArgumentParser:
         help='Enable verbose logging'
     )
 
+    # Prune command — housekeeping: remove indexed pointers to files that
+    # no longer exist on disk (classifies dead paths as duplicates of live
+    # files vs truly gone; --dry-run reports without deleting).
+    prune_parser = subparsers.add_parser(
+        'prune',
+        help='Remove indexed pointers for files that no longer exist on disk'
+    )
+    prune_parser.add_argument(
+        '--collection', type=str, default='umberto',
+        help='Collection name (default: umberto)'
+    )
+    prune_parser.add_argument(
+        '--dry-run', action='store_true',
+        help='Report orphans without deleting anything'
+    )
+    prune_parser.add_argument(
+        '--json', action='store_true',
+        help='Output the result as JSON (for agent use)'
+    )
+    prune_parser.add_argument(
+        '--verbose', action='store_true', help='Enable verbose logging'
+    )
+
     # Search & retrieval commands (agent-facing)
     from src.cli.search_commands import create_search_parsers
     create_search_parsers(subparsers)
@@ -775,6 +818,8 @@ def cli():
         return cmd_rebuild_keyword(args)
     elif args.command == 'deduplicate':
         return cmd_deduplicate(args)
+    elif args.command == 'prune':
+        return _cmd_prune(args)
     elif args.command == 'index-corpus':
         return cmd_index_corpus(args)
     elif hasattr(args, 'func'):

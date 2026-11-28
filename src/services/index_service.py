@@ -2037,7 +2037,9 @@ class UnifiedIndexService:
             )
         return self._sync_manager.get_health_status()
 
-    def prune_orphans(self, progress_callback=None) -> Dict[str, Any]:
+    def prune_orphans(
+        self, progress_callback=None, dry_run: bool = False
+    ) -> Dict[str, Any]:
         """
         Remove chunks for files that no longer exist on disk.
 
@@ -2047,9 +2049,30 @@ class UnifiedIndexService:
         doc, and the sidecar is saved exactly once. The old implementation
         did one Qdrant delete RPC + one fsync'd sidecar write PER document.
 
-        Returns dict with {checked, deleted, failed, errors}.
+        Dead paths are classified before deletion:
+        - ``duplicate_of_live``: a live indexed file with the same basename
+          (case-insensitive) still exists on disk, so the dead pointer's
+          content survives through the live duplicate (typical after Zotero
+          re-saves/moves an item).
+        - ``gone``: no live same-basename duplicate — the content existed
+          only at the dead path (unrecoverable from disk).
+
+        ``dry_run=True`` reports the classification without deleting anything
+        and without touching the sidecar.
+
+        Returns dict with {checked, missing, duplicate_of_live, gone, deleted,
+        failed, dry_run, errors}.
         """
-        result = {"checked": 0, "deleted": 0, "failed": 0, "errors": []}
+        result = {
+            "checked": 0,
+            "missing": 0,
+            "duplicate_of_live": 0,
+            "gone": 0,
+            "deleted": 0,
+            "failed": 0,
+            "dry_run": bool(dry_run),
+            "errors": [],
+        }
         if not self.qdrant:
             result["errors"].append("Qdrant not available")
             return result
@@ -2087,11 +2110,28 @@ class UnifiedIndexService:
 
         result["checked"] = len(file_docs)
         missing = [fp for fp in sorted(file_docs) if not os.path.exists(fp)]
+        result["missing"] = len(missing)
         if not missing:
             return result
 
         if progress_callback:
             progress_callback(len(missing), len(missing))
+
+        # Classify dead paths: a live indexed file with the same basename
+        # (case-insensitive) means the content survives via the duplicate.
+        missing_set = set(missing)
+        live_basenames = {
+            os.path.basename(fp).lower()
+            for fp in file_docs
+            if fp not in missing_set and os.path.exists(fp)
+        }
+        result["duplicate_of_live"] = sum(
+            1 for fp in missing if os.path.basename(fp).lower() in live_basenames
+        )
+        result["gone"] = len(missing) - result["duplicate_of_live"]
+
+        if dry_run:
+            return result
 
         try:
             # One batched delete in Qdrant (single round-trip)

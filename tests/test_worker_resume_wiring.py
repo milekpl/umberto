@@ -238,3 +238,62 @@ class TestAutoResumeOnlyCrashRecovery:
         assert len(auto) == 1
         assert auto[0]["collection"] == "col1"
         assert auto[0]["options"].get("resume") is True
+
+
+class TestWorkerAutoPrune:
+    """A completed indexing job must trigger best-effort orphan pruning so
+    dead file pointers (Zotero re-saves/moves) don't accumulate."""
+
+    def test_completed_job_triggers_prune(self, tmp_path, monkeypatch):
+        worker, _ = _make_worker(tmp_path, monkeypatch)
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("hello world")
+
+        fake_service = MagicMock()
+        fake_service.get_new_or_changed_files.side_effect = lambda files: files
+        fake_service.load_checkpoint.return_value = None
+        fake_service.index_documents_durable.return_value = SimpleNamespace(
+            successful_files=1, total_files=1, failed_files=0,
+        )
+        fake_service.prune_orphans.return_value = {
+            "checked": 2, "missing": 1, "duplicate_of_live": 1, "gone": 0,
+            "deleted": 1, "failed": 0, "dry_run": False, "errors": [],
+        }
+        monkeypatch.setattr(iw, "UnifiedIndexService", lambda config: fake_service)
+
+        job = iw.IndexingJob(
+            job_id="j-prune", collection="col1", input_dir=str(src),
+            options={"new_only": True}, submitted_at="now", status="pending",
+        )
+        worker._process_job(job)
+
+        fake_service.index_documents_durable.assert_called_once()
+        fake_service.prune_orphans.assert_called_once()
+
+    def test_prune_failure_does_not_fail_the_job(self, tmp_path, monkeypatch):
+        worker, _ = _make_worker(tmp_path, monkeypatch)
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("hello world")
+
+        fake_service = MagicMock()
+        fake_service.get_new_or_changed_files.side_effect = lambda files: files
+        fake_service.load_checkpoint.return_value = None
+        fake_service.index_documents_durable.return_value = SimpleNamespace(
+            successful_files=1, total_files=1, failed_files=0,
+        )
+        fake_service.prune_orphans.side_effect = RuntimeError("qdrant gone")
+        monkeypatch.setattr(iw, "UnifiedIndexService", lambda config: fake_service)
+
+        job = iw.IndexingJob(
+            job_id="j-prune-fail", collection="col1", input_dir=str(src),
+            options={"new_only": True}, submitted_at="now", status="pending",
+        )
+        worker._queue.enqueue(job)
+        worker._process_job(job)  # must not raise
+
+        data = worker._queue._read()
+        jobs = {j["job_id"]: j for j in data["jobs"]}
+        # Job finished with indexing success despite the prune error.
+        assert jobs["j-prune-fail"]["status"] == "completed"
