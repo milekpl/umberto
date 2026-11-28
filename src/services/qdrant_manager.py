@@ -336,7 +336,8 @@ class QdrantManager:
         "publication_year": "integer",
     }
 
-    def _ensure_payload_indexes(self, collection_name: str) -> None:
+    def _ensure_payload_indexes(self, collection_name: str,
+                                 extra_fields: Optional[Dict[str, str]] = None) -> None:
         """Create payload indexes for filter fields (best-effort, idempotent).
 
         Unfiltered payload scans are O(points); these indexes keep
@@ -347,12 +348,18 @@ class QdrantManager:
         against a loaded server, and service objects are recreated often.
         So: once per process per collection, skip indexes that already
         exist, and never wait — the server builds them in the background.
+
+        ``extra_fields`` (e.g. a collection's metadata-schema keys,
+        {field: "keyword"|"integer"}) is honoured on every call — the
+        once-per-process gate only covers the base _FILTER_INDEX_FIELDS.
         """
         from qdrant_client.models import PayloadSchemaType
 
-        if collection_name in _PAYLOAD_INDEXES_ENSURED:
-            return
+        first_time = collection_name not in _PAYLOAD_INDEXES_ENSURED
         _PAYLOAD_INDEXES_ENSURED.add(collection_name)
+        extra = extra_fields or {}
+        if not first_time and not extra:
+            return
 
         type_map = {
             "keyword": PayloadSchemaType.KEYWORD,
@@ -366,7 +373,12 @@ class QdrantManager:
         except Exception as e:
             logger.debug(f"Could not list payload indexes for {collection_name!r}: {e}")
 
-        for field_name, kind in self._FILTER_INDEX_FIELDS.items():
+        fields = dict(self._FILTER_INDEX_FIELDS) if first_time else {}
+        for key, kind in extra.items():
+            if kind in type_map:
+                fields[key] = kind
+
+        for field_name, kind in fields.items():
             if field_name in existing:
                 continue
             try:

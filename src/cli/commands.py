@@ -76,6 +76,17 @@ def cmd_index(args) -> int:
         config.collection_name = collection_name
         config.qdrant_connection_mode = "docker"
         config.skip_embedding = False  # Need embeddings for indexing
+        # Per-collection metadata schema + sidecar pattern (configured in the GUI).
+        try:
+            from src.models.collection import CollectionManager as _CM
+            _col = _CM().get_collection(collection_name)
+            if _col:
+                if getattr(_col, "metadata_schema", None):
+                    config.metadata_schema = list(_col.metadata_schema)
+                if getattr(_col, "sidecar_pattern", ""):
+                    config.sidecar_pattern = _col.sidecar_pattern
+        except Exception:
+            pass  # schema is best-effort; indexing must not fail without it
         index_service = UnifiedIndexService(config)
 
         # Get files to index

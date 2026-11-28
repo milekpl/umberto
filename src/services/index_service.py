@@ -45,6 +45,7 @@ from src.models.errors import IndexingError, ErrorPhase, ErrorSeverity
 from src.services.checkpoint_manager import CheckpointManager
 from src.services.error_logger import ErrorLogger
 from src.services.sync_manager import SyncManager
+from src.services.metadata_resolver import resolve_document_metadata
 from src.config import (
     QDRANT_DIR as _QDRANT_DIR,
     TANTIVY_BASE_DIR as _TANTIVY_BASE_DIR,
@@ -120,6 +121,14 @@ class IndexConfig:
     # 1 = strict per-file processing (old behavior).
     indexing_file_batch: int = 10
     chunk_overlap: int = 50  # tokens
+
+    # Per-collection metadata schema: list of MetadataField (src.models.collection).
+    # Each field is resolved at index time into a flattened top-level payload key,
+    # so search(query_filter={...}) can filter on it. `sidecar_pattern` is a
+    # template ({path}/{stem}/{parent}) locating a per-document JSON sidecar that
+    # supplies values for source="sidecar" fields.
+    metadata_schema: List[Any] = field(default_factory=list)
+    sidecar_pattern: str = ""
 
     # Search
     semantic_weight: float = 0.7
@@ -1008,6 +1017,15 @@ class UnifiedIndexService:
                 error="No content extracted",
             )
 
+        # Resolve the collection's metadata schema (file-mtime year, JSON
+        # sidecar fields) into flattened payload keys. Explicitly supplied
+        # article_metadata wins per key (see metadata_resolver).
+        if self.config.metadata_schema:
+            article_metadata = resolve_document_metadata(
+                file_path, self.config.metadata_schema,
+                self.config.sidecar_pattern, article_metadata)
+            self._ensure_schema_payload_indexes()
+
         # Inject article-level metadata into every chunk dict so both
         # Qdrant payloads and Tantivy documents carry it.
         if article_metadata:
@@ -1167,6 +1185,16 @@ class UnifiedIndexService:
             for c in chunks:
                 c["content_hash"] = content_hash
 
+            # Collection metadata schema -> flattened payload keys per chunk
+            # (the batched path merges these into Qdrant payloads and Tantivy docs).
+            if self.config.metadata_schema:
+                resolved = resolve_document_metadata(
+                    file_path, self.config.metadata_schema,
+                    self.config.sidecar_pattern, None)
+                if resolved:
+                    for c in chunks:
+                        c["article_metadata"] = resolved
+
             result = IndexedDocument(
                 doc_id=doc_id,
                 file_path=file_path,
@@ -1187,6 +1215,27 @@ class UnifiedIndexService:
                 success=False,
                 error=str(e),
             ), None, None, None
+
+    def _ensure_schema_payload_indexes(self) -> None:
+        """Create Qdrant payload indexes for the collection's metadata-schema keys.
+
+        Best-effort and cheap: the manager dedupes per process/collection and
+        skips fields that already have an index.
+        """
+        if not self.config.metadata_schema:
+            return
+        kind_map = {"text": "keyword", "integer": "integer"}
+        extra = {}
+        for f in self.config.metadata_schema:
+            kind = kind_map.get(getattr(f, "type", "text"), "keyword")
+            key = getattr(f, "key", None)
+            if key:
+                extra[key] = kind
+        try:
+            self.qdrant._ensure_payload_indexes(
+                self.config.collection_name, extra_fields=extra)
+        except Exception as e:
+            logger.debug("Schema payload indexes not created: %s", e)
 
     def _index_documents_batched(
         self, file_paths: List[str], progress_callback=None
@@ -1212,6 +1261,7 @@ class UnifiedIndexService:
             all_chunks = []
             all_extracted = []
             doc_results = {}
+            self._ensure_schema_payload_indexes()
 
             logger.info(f"Starting batch indexing of {total} documents")
 

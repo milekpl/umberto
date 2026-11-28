@@ -445,10 +445,17 @@ def _build_index_config(collection_name: str) -> IndexConfig:
     # Apply per-collection embedding model if one has been configured.
     try:
         col = CollectionManager().get_collection(collection_name)
-        if col and col.embedding_model:
-            config.embedding_model = col.embedding_model
+        if col:
+            if col.embedding_model:
+                config.embedding_model = col.embedding_model
+            schema = getattr(col, "metadata_schema", None)
+            if schema:
+                config.metadata_schema = list(schema)
+            pattern = getattr(col, "sidecar_pattern", "") or ""
+            if pattern:
+                config.sidecar_pattern = pattern
     except Exception as exc:
-        logger.warning("Could not read collection embedding model: %s", exc)
+        logger.warning("Could not read collection config: %s", exc)
     return config
 
 
