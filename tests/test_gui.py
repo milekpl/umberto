@@ -234,3 +234,59 @@ class TestGetMetadataSchema:
 
         monkeypatch.setattr(streamlit_app, "_get_collection_manager", lambda: FakeCM())
         assert streamlit_app._get_metadata_schema("Nope") == []
+
+
+# ---------------------------------------------------------------------------
+# GUI helpers round 2: Qdrant settings, prune runner, JSON export (TDD)
+# ---------------------------------------------------------------------------
+
+class TestSaveQdrantSettings:
+    def test_saves_url_and_api_key(self, monkeypatch):
+        calls = {}
+
+        def fake_save_url(url):
+            calls["url"] = url
+
+        def fake_save_key(key):
+            calls["key"] = key
+
+        monkeypatch.setattr(streamlit_app, "_save_qdrant_url", fake_save_url)
+        monkeypatch.setattr(streamlit_app, "_save_qdrant_api_key", fake_save_key)
+        ok = streamlit_app._save_qdrant_settings("http://127.0.0.1:7000", "sekrit")
+        assert ok is True
+        assert calls == {"url": "http://127.0.0.1:7000", "key": "sekrit"}
+
+
+class TestRunPrune:
+    def test_passes_dry_run_and_returns_result(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        fake_svc = MagicMock()
+        fake_svc.prune_orphans.return_value = {
+            "checked": 10, "missing": 2, "duplicate_of_live": 1, "gone": 1,
+            "deleted": 0, "failed": 0, "dry_run": True, "errors": [],
+        }
+        monkeypatch.setattr(
+            streamlit_app, "_collection_index_service", lambda name: fake_svc)
+        result = streamlit_app._run_prune("Zotero", dry_run=True)
+        fake_svc.prune_orphans.assert_called_once_with(dry_run=True)
+        assert result["dry_run"] is True
+        assert result["missing"] == 2
+
+
+class TestResultsToJson:
+    def test_serializes_search_results(self):
+        from src.services.index_service import SearchResult
+        results = [
+            SearchResult(doc_id="d1", file_path="/a/b.pdf", title="T1",
+                         final_score=0.9, source="hybrid"),
+            SearchResult(doc_id="d2", file_path="/a/c.pdf", title="T2",
+                         final_score=0.5, source="semantic"),
+        ]
+        out = streamlit_app._results_to_json(results)
+        import json as _json
+        text = _json.dumps(out)  # must be JSON-serializable
+        parsed = _json.loads(text)
+        assert parsed[0]["doc_id"] == "d1"
+        assert parsed[0]["title"] == "T1"
+        assert parsed[1]["final_score"] == 0.5

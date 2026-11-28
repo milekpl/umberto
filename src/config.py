@@ -91,6 +91,20 @@ def save_qdrant_url(url: str) -> None:
     _write_settings(settings)
 
 
+def save_qdrant_api_key(api_key: str) -> None:
+    """Persist a Qdrant API key to settings.json (empty clears it).
+
+    The in-memory QDRANT_API_KEY is NOT updated — the process must be
+    restarted.
+    """
+    settings = _read_settings()
+    if api_key:
+        settings["qdrant_api_key"] = api_key
+    else:
+        settings.pop("qdrant_api_key", None)
+    _write_settings(settings)
+
+
 # ---------------------------------------------------------------------------
 # Qdrant API key — resolution order:
 #   1. QDRANT_API_KEY env var  (Docker Compose sets this)

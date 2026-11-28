@@ -352,6 +352,27 @@ def get_job(job_id: str) -> Optional[dict]:
 # Internal helpers
 # ---------------------------------------------------------------------------
 
+def get_queue(collection_name: Optional[str] = None, limit: int = 10) -> list:
+    """List queued jobs (newest first) for the GUI worker panel.
+
+    Args:
+        collection_name: Optional filter by collection.
+        limit: Max number of jobs to return (newest first).
+
+    Returns:
+        List of job dicts (job_id, collection, status, submitted_at, ...).
+    """
+    try:
+        data = _read_jobs()
+    except Exception:
+        return []
+    jobs = data.get("jobs", [])
+    if collection_name:
+        jobs = [j for j in jobs if j.get("collection") == collection_name]
+    jobs = sorted(jobs, key=lambda j: j.get("submitted_at", ""), reverse=True)
+    return jobs[:limit]
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 

@@ -30,9 +30,11 @@ from src.config import (
     APP_DATA_DIR as _APP_DATA_DIR,
     SETTINGS_FILE as _SETTINGS_FILE,
     QDRANT_URL as _QDRANT_URL,
+    QDRANT_API_KEY as _QDRANT_API_KEY,
     CONFIGURED_SENTINEL as _CONFIGURED_SENTINEL,
     save_data_dir as _save_data_dir,
     save_qdrant_url as _save_qdrant_url,
+    save_qdrant_api_key as _save_qdrant_api_key,
 )
 
 # Models offered in the UI; the empty string means "use the global default".
@@ -128,6 +130,34 @@ def _save_collection_metadata(collection_name: str, fields: list, sidecar_patter
     except Exception as e:
         st.error(_t("Save failed: {error}", error=e))
         return False
+
+def _save_qdrant_settings(url: str, api_key: str) -> bool:
+    """Persist Qdrant URL + API key (settings.json). Restart required."""
+    try:
+        _save_qdrant_url(url.strip())
+        _save_qdrant_api_key(api_key.strip())
+        return True
+    except Exception as e:
+        st.error(_t("Save failed: {error}", error=e))
+        return False
+
+
+def _run_prune(collection_name: str, dry_run: bool) -> dict:
+    """Run orphan pruning for a collection (dry run or real)."""
+    svc = _collection_index_service(collection_name)
+    return svc.prune_orphans(dry_run=dry_run)
+
+
+def _results_to_json(results) -> list:
+    """Serialize search results to a JSON-safe list of dicts."""
+    import dataclasses
+    out = []
+    for r in results or []:
+        if dataclasses.is_dataclass(r):
+            out.append(dataclasses.asdict(r))
+        elif isinstance(r, dict):
+            out.append(r)
+    return out
 
 _LANG_OPTIONS: dict[str, str] = {
     "en": "English",
@@ -771,6 +801,26 @@ def _worker_status_panel(collection: str) -> None:
     if _flash:
         st.success(_flash)
 
+    # --- Queue visibility: recent jobs for this collection ---
+    _queue = worker_client.get_queue(collection, limit=5)
+    if _queue:
+        with st.expander(_t("Recent jobs"), expanded=False):
+            for _j in _queue:
+                st.caption(
+                    f"{_j.get('status', '?')} \u00b7 {_j.get('submitted_at', '')[:16]} \u00b7 {_j.get('job_id', '')[:8]}"
+                )
+    # --- Housekeeping: prune orphan file pointers ---
+    with st.expander(_t("Housekeeping"), expanded=False):
+        if st.button(_t("Prune orphans (dry run)"), key="prune_dry"):
+            with st.spinner(_t("Scanning\u2026")):
+                _pr = _run_prune(collection, dry_run=True)
+            st.json(_pr)
+        if st.button(_t("Prune orphans (execute)"), key="prune_exec", type="secondary"):
+            with st.spinner(_t("Pruning\u2026")):
+                _pr = _run_prune(collection, dry_run=False)
+            st.json(_pr)
+            st.rerun(scope="app")
+
 
 # ---------------------------------------------------------------------------
 # Sidebar
@@ -921,6 +971,12 @@ with tab_search:
         horizontal=True,
     )
 
+    # Page size (results per page) — session-persistent.
+    _page_size = st.selectbox(
+        _t("Page size"), options=[10, 20, 50], index=0,
+        key="_page_size", format_func=lambda v: f"{v} per page",
+    )
+
     # Per-collection metadata filters (schema-driven; hidden when the
     # collection declares no schema).
     _meta_schema = _get_metadata_schema(selected_collection)
@@ -945,7 +1001,7 @@ with tab_search:
         st.session_state["results_page"] = 0
 
     page = st.session_state.get("results_page", 0)
-    offset = page * _PAGE_SIZE
+    offset = page * _page_size
 
     results = None
     if query:
@@ -956,7 +1012,7 @@ with tab_search:
                 # Single code path for all modes (see _run_search): doc-level
                 # dedup, safe query building, consistent chunk pagination.
                 results = _run_search(
-                    index_service, query, search_mode, _PAGE_SIZE, offset,
+                    index_service, query, search_mode, _page_size, offset,
                     query_filter=query_filter
                 )
 
@@ -974,10 +1030,18 @@ with tab_search:
                 seen[r.doc_id] = r
         deduped = sorted(seen.values(), key=lambda x: x.final_score, reverse=True)
 
-        has_more = len(deduped) >= _PAGE_SIZE
+        has_more = len(deduped) >= _page_size
 
         if deduped:
             st.write(f"**Page {page + 1}**" + ("" if has_more else _t(" \u2014 end of results")))
+            _json_text = json.dumps(_results_to_json(deduped), indent=2, default=str)
+            st.download_button(
+                _t("Export page as JSON"),
+                data=_json_text,
+                file_name=f"umberto_results_page{page + 1}.json",
+                mime="application/json",
+                key=f"export_json_{page}",
+            )
 
             for local_i, result in enumerate(deduped):
                 i = offset + local_i + 1  # stable 1-based global index for widget keys
@@ -1255,11 +1319,18 @@ with tab_collections:
                 st.divider()
 
                 # Action buttons
-                c1, c2 = st.columns(2)
+                c1, c2, c3 = st.columns(3)
                 with c1:
                     if st.button(_t("Set Active"), key=f"activate_{col.name}"):
                         collection_manager.set_active(col.name)
                         st.rerun()
+                with c3:
+                    if st.button(_t("Rebuild keywords"), key=f"rebuild_kw_{col.name}"):
+                        st.warning(_t("Scans the whole Qdrant collection and rewrites the keyword index. This can take a long time."))
+                        if st.button(_t("Start rebuild"), key=f"rebuild_kw_confirm_{col.name}", type="primary"):
+                            with st.spinner(_t("Rebuilding\u2026")):
+                                _n = _collection_index_service(col.name).rebuild_keyword_index()
+                            st.success(_t("Rebuilt keyword index with {n} documents.", n=_n))
                 with c2:
                     if st.button(_t("Delete"), key=f"delete_{col.name}", type="secondary"):
                         if col.is_default_collection:
@@ -1344,6 +1415,27 @@ with tab_settings:
                 "```\n.venv\\Scripts\\python scripts/migrate_data_dir.py\n"
                 ".venv\\Scripts\\python scripts/migrate_data_dir.py --confirm\n```"
             )
+
+    # ------------------------------------------------------------------
+    # Qdrant connection settings (fixes the wizard's "configure later"
+    # in Settings" promise)
+    # ------------------------------------------------------------------
+    st.divider()
+    st.subheader(_t("Qdrant"))
+    st.markdown(_t("Connection settings. Changes apply after restarting the app."))
+    st.info(_t("**Active URL:** `{active}`", active=_QDRANT_URL))
+    _q_url = st.text_input(_t("Qdrant URL"), value=_QDRANT_URL, key="settings_qdrant_url")
+    _q_key = st.text_input(_t("Qdrant API key"), value=_QDRANT_API_KEY, type="password", key="settings_qdrant_api_key")
+    _qc1, _qc2 = st.columns([1, 2])
+    with _qc1:
+        if st.button(_t("Test connection"), key="settings_test_qdrant"):
+            with st.spinner(_t("Connecting\u2026")):
+                _ok, _msg = _test_qdrant(_q_url.strip())
+            (st.success if _ok else st.error)(_msg)
+    with _qc2:
+        if st.button(_t("Save Qdrant settings"), key="settings_save_qdrant", type="primary"):
+            if _save_qdrant_settings(_q_url, _q_key):
+                st.success(_t("Saved. Restart the app to apply."))
 
 # Footer
 st.divider()

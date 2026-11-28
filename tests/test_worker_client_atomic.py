@@ -130,3 +130,43 @@ class TestSubmitJobAtomic:
         assert any(j["input_dir"] == "/y" for j in jobs), "cancel clobbered concurrent submit"
         cancelled = [j for j in jobs if j["status"] == "cancelled"]
         assert len(cancelled) == 1
+
+
+# ---------------------------------------------------------------------------
+# get_queue: list queued jobs for the GUI worker panel (TDD)
+# ---------------------------------------------------------------------------
+
+class TestGetQueue:
+    def _seed(self, tmp_path, monkeypatch):
+        import src.worker.worker_client as wc
+        jobs_file = tmp_path / "jobs.json"
+        monkeypatch.setattr(wc, "_JOBS_FILE", jobs_file)
+        wc._write_jobs({
+            "version": 1,
+            "jobs": [
+                {"job_id": "a", "collection": "Zotero", "status": "pending",
+                 "submitted_at": "2026-11-28T22:00:00"},
+                {"job_id": "b", "collection": "Other", "status": "running",
+                 "submitted_at": "2026-11-28T22:01:00"},
+                {"job_id": "c", "collection": "Zotero", "status": "completed",
+                 "submitted_at": "2026-11-28T22:02:00"},
+            ],
+        })
+
+    def test_filters_by_collection_newest_first(self, tmp_path, monkeypatch):
+        import src.worker.worker_client as wc
+        self._seed(tmp_path, monkeypatch)
+        q = wc.get_queue("Zotero")
+        assert [j["job_id"] for j in q] == ["c", "a"]  # newest first
+
+    def test_no_filter_returns_all(self, tmp_path, monkeypatch):
+        import src.worker.worker_client as wc
+        self._seed(tmp_path, monkeypatch)
+        q = wc.get_queue()
+        assert [j["job_id"] for j in q] == ["c", "b", "a"]
+
+    def test_respects_limit(self, tmp_path, monkeypatch):
+        import src.worker.worker_client as wc
+        self._seed(tmp_path, monkeypatch)
+        q = wc.get_queue(limit=2)
+        assert [j["job_id"] for j in q] == ["c", "b"]
