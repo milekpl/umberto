@@ -49,6 +49,28 @@ class TestDeleteByFilePaths:
         assert mgr.delete_by_file_paths([]) == 0
         mgr.client.delete.assert_not_called()
 
+    def test_many_paths_are_chunked_into_multiple_rpc(self):
+        """One MatchAny delete over thousands of values times out at the
+        Qdrant client (60s) — delete_by_file_paths must chunk."""
+        mgr = QdrantManager.__new__(QdrantManager)
+        mgr.config = MagicMock()
+        mgr.config.collection_name = "col"
+        client = MagicMock()
+        client.delete.return_value = MagicMock(affected=10)
+        mgr._client = client
+
+        paths = [f"/x/{i}.pdf" for i in range(1200)]
+        n = mgr.delete_by_file_paths(paths)
+
+        # 1200 paths -> multiple RPCs, each with at most the chunk size
+        assert client.delete.call_count >= 3
+        all_sent = []
+        for c in client.delete.call_args_list:
+            sel = c.kwargs["points_selector"]
+            all_sent.extend(sel.must[0].match.any)
+        assert sorted(all_sent) == sorted(paths)
+        assert n == client.delete.call_count * 10
+
 
 class TestPruneBatched:
     def _service(self, tmp_path):

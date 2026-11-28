@@ -171,6 +171,11 @@ class QdrantManager:
     No re-embedding of documents during search.
     """
 
+    # Max file_paths per delete RPC: a single MatchAny over thousands of
+    # values times out at the Qdrant client (observed: 5,153 values ->
+    # "timed out" on the live Zotero collection).
+    _DELETE_PATH_CHUNK = 512
+
     def __init__(self, config: Optional[QdrantConfig] = None):
         # R20: fresh config per instance — the old class-level DEFAULT_CONFIG
         # was a shared mutable dataclass (mutating one manager's config
@@ -669,9 +674,12 @@ class QdrantManager:
 
     def delete_by_file_paths(self, file_paths: List[str]) -> int:
         """
-        Delete all points whose file_path is in the given set — ONE RPC
-        (R18: the old prune path deleted per-document, i.e. one round-trip
-        per document).
+        Delete all points whose file_path is in the given set (R18: the old
+        prune path deleted per-document, i.e. one round-trip per document).
+
+        Paths are chunked (512 per RPC): a single MatchAny over thousands of
+        values times out at the Qdrant client (observed: 5,153 values ->
+        client "timed out" on the live Zotero collection).
 
         Args:
             file_paths: File paths whose chunks should all be removed.
@@ -684,20 +692,23 @@ class QdrantManager:
 
         from qdrant_client.models import Filter, FieldCondition, MatchAny
 
-        result = self.client.delete(
-            collection_name=self.config.collection_name,
-            points_selector=Filter(
-                must=[
-                    FieldCondition(
-                        key="file_path", match=MatchAny(any=list(file_paths))
-                    )
-                ]
-            ),
-        )
-
-        return getattr(result, "affected", None) or getattr(
-            result, "points_affected", 0
-        )
+        total = 0
+        for start in range(0, len(file_paths), self._DELETE_PATH_CHUNK):
+            chunk = list(file_paths[start:start + self._DELETE_PATH_CHUNK])
+            result = self.client.delete(
+                collection_name=self.config.collection_name,
+                points_selector=Filter(
+                    must=[
+                        FieldCondition(
+                            key="file_path", match=MatchAny(any=chunk)
+                        )
+                    ]
+                ),
+            )
+            total += getattr(result, "affected", None) or getattr(
+                result, "points_affected", 0
+            )
+        return total
 
     def delete_by_doc_id(self, doc_id: str) -> int:
         """
