@@ -234,7 +234,6 @@ _I18N_PL: dict[str, str] = {
     "Indexed Documents": "Zaindeksowane dokumenty",
     "Filter documents": "Filtruj dokumenty",
     "Search by name...": "Szukaj po nazwie...",
-    "Remove": "Usuń",
     "No documents indexed yet. Use the sidebar to index documents.": "Brak zaindeksowanych dokumentów. Użyj panelu bocznego, aby rozpocząć indeksowanie.",
     "Manage Collections": "Zarządzaj kolekcjami",
     "*No source folders configured*": "*Brak skonfigurowanych folderów źródłowych*",
@@ -357,6 +356,13 @@ _I18N_PL: dict[str, str] = {
     "The folder Umberto will index. You can change this later.": "Folder, kt\u00f3ry Umberto zaindeksuje. Mo\u017cesz to zmieni\u0107 p\u00f3\u017aniej.",
     "org/model-name \u2014 leave empty to use default": "org/nazwa-modelu \u2014 pozostaw puste, aby u\u017cy\u0107 domy\u015blnego",
     "org/model-name": "org/nazwa-modelu",
+    "Edit source folders\u2026": "Edytuj katalogi\u017a\u00f3r\u00f3dne\u2026",
+    "Folders scanned by the Index tab. The first one pre-fills the input directory.": "Katalogi skanowane w zak\u0142adce Indeks. Pierwszy wype\u0142nia domy\u015blnie katalog wej\u015bciowy.",
+    "Remove": "Usu\u0144",
+    "Source folders updated for '{name}'.": "Katalogi \u017ar\u00f3dne zaktualizowane dla \'{name}\'.",
+    "Add folder path": "\u015acie\u017cka nowego katalogu",
+    "Add folder": "Dodaj katalog",
+    "Enter a folder path to add": "Wpisz \u015bcie\u017ck\u0119 katalogu do dodania",
     "Full text": "Pełna treść",
     "Loading full text...": "Ładowanie pełnej treści...",
     "Full document": "Pełny dokument",
@@ -1362,6 +1368,47 @@ with tab_collections:
                         st.code(folder, language=None)
                 else:
                     st.caption(_t("*No source folders configured*"))
+
+                # Source folders editor (add/remove index input folders)
+                with st.expander(_t("Edit source folders…")):
+                    st.caption(_t("Folders scanned by the Index tab. The first one pre-fills the input directory."))
+                    for _i, _sf in enumerate(list(col.source_folders)):
+                        _c1, _b1 = st.columns([6, 1])
+                        with _c1:
+                            st.code(_sf, language=None)
+                        with _b1:
+                            if st.button(_t("Remove"), key=f"rm_folder_{col.name}_{_i}"):
+                                _new_folders = [f for j, f in enumerate(col.source_folders) if j != _i]
+                                collection_manager.update_collection(col.name, {"source_folders": _new_folders})
+                                _get_all_collections.clear()
+                                _get_collections_list.clear()
+                                st.session_state["_collection_flash"] = {
+                                    "message": _t("Source folders updated for '{name}'.", name=col.name),
+                                    "icon": "✅",
+                                }
+                                st.rerun()
+                    _add_folder = st.text_input(
+                        _t("Add folder path"),
+                        placeholder=r"C:\path\to\docs",
+                        key=f"add_folder_{col.name}",
+                    )
+                    if st.button(_t("Add folder"), key=f"add_folder_btn_{col.name}"):
+                        _p = _add_folder.strip().strip('"')
+                        if not _p:
+                            st.error(_t("Enter a folder path to add"))
+                        else:
+                            if _p not in col.source_folders:
+                                collection_manager.update_collection(
+                                    col.name,
+                                    {"source_folders": list(col.source_folders) + [_p]},
+                                )
+                            _get_all_collections.clear()
+                            _get_collections_list.clear()
+                            st.session_state["_collection_flash"] = {
+                                "message": _t("Source folders updated for '{name}'.", name=col.name),
+                                "icon": "✅",
+                            }
+                            st.rerun()
                 
                 # Embedding model display + inline editor
                 _current_model = col.embedding_model or ""
