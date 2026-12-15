@@ -2477,6 +2477,11 @@ class UnifiedIndexService:
                 if result is not None:
                     if result.success:
                         checkpoint.stats.successful_files += 1
+                        # Accumulate chunk counts (batched path never did;
+                        # DurableIndexingResult reads this at the end).
+                        checkpoint.stats.total_chunks += int(
+                            getattr(result, "chunk_count", 0) or 0
+                        )
 
                         # Track indexed file in memory (flushed to disk at checkpoints)
                         _tracked_indexed_files.add(file_path)
