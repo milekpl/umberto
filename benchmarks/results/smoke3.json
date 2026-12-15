@@ -1,0 +1,43 @@
+{
+  "label": "smoke3",
+  "git_commit": "50d5983",
+  "corpus_size": 20,
+  "timestamp": "2026-12-16T00:11:04",
+  "qdrant_mode": "docker",
+  "b0_model_load_s": 12.41,
+  "device": "cuda",
+  "b1_index": {
+    "wall_s": 52.33,
+    "docs_per_s": 0.4,
+    "reported_chunks": 0,
+    "chunks_per_s": null,
+    "successful_files": 20,
+    "failed_files": 0
+  },
+  "b2_keyword_search": {
+    "median_ms": 0.31,
+    "p90_ms": 0.46,
+    "n_queries": 50
+  },
+  "b3_hybrid_search": {
+    "median_ms": 31.11,
+    "p90_ms": 50.18,
+    "n_queries": 30
+  },
+  "b4_prune": {
+    "wall_s": 0.02,
+    "removed": 0
+  },
+  "b5_touch_reindex": {
+    "detect_s": 0.01,
+    "files_flagged_changed": 20,
+    "reindex_s": 27.8,
+    "total_s": 27.81
+  },
+  "b6_tolist_micro": {
+    "rows": 1000,
+    "old_loop_ms": 6.7,
+    "single_tolist_ms": 9.2,
+    "speedup_x": 0.73
+  }
+}

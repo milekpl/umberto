@@ -188,3 +188,34 @@ full `pytest tests/` + WP-B after-run → impact report (append results to this 
 - WP0 done (commit 50d5983). WP1 done (a319055, 2 tests). WP3 done (2fa9d31, 7 tests).
   WP4 done (66ed1f1): chunk_count single-pass; **tolist micro-opt measured as a
   negative result** (bulk `.tolist()` 0.62× slower at 60k rows — loop kept, comment added).
+
+### Impact report (2026-12-16, after all WPs)
+Same machine/session, docker Qdrant, GPU (cuda), corpus 20 docs (~3 KB), fresh
+temp index per run. Baseline = smoke3.json (commit 50d5983, pre-WP src changes);
+after = after.json / after2.json (commit 01e86d6). Baseline runs were noisy
+(smoke/smoke2/smoke3 same commit: 55.7 / 113.3 / 52.3 s B1 wall — HDD commit
+overhead + Defender/cache variance); both after-runs agree (3.5 / 5.9 s).
+
+| Metric | Baseline (smoke3) | After (after / after2) | Verdict |
+|---|---|---|---|
+| B1 index 20 docs | 52.3 s (0.4 docs/s), reported_chunks 0 | **3.5 / 5.9 s** (5.7 / 3.4 docs/s), 60 chunks reported | ~9-15x wall (batch 10→50 = fewer HDD commits; WP1 makes chunk count visible; baseline noise caveat) |
+| B2 keyword search | 0.31 ms median | 0.31 / 0.29 ms | unchanged |
+| B3 hybrid search | 31.1 ms median | 30.8 / 31.1 ms | unchanged |
+| B4 prune | 0.02 s | 0.02 s | unchanged |
+| B5 touch-all re-index | **20/20 flagged, 27.8 s** | **0/20 flagged, 0.0 s** | WP3 content-hash skip works exactly as predicted |
+| B6 tolist micro | 0.73x | 0.99x / 0.89x | loop kept (WP4 negative result confirmed) |
+
+Correctness/usefulness wins not directly visible in B-metrics:
+- WP1: durable result no longer reports total_chunks=0.
+- WP7: Qdrant lock file actually deleted at close() on Windows (was ImportError).
+- WP9: Tantivy deletes batched (OR-queries of 512) with exact counts via
+  reload+num_docs delta (binding return value is garbage — documented).
+- WP10: year-range filters work end-to-end; publication_year now indexed in
+  Tantivy (schema v2 searches silently returned [] — fixed; version 3 wipes+
+  rebuilds old indexes, restored from Qdrant without re-embedding).
+- WP8: opt-in scalar-int8 quantization for new collections (default off).
+- WP5: st.form search (single rerun) + pagination lookahead.
+- WP6: orphan prune only after full jobs.
+- WP11: slow-disk warning at init; batch default 50.
+
+Full test suite: 519 passed, 1 skipped (was red at WP0 start).
