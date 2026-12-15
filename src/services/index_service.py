@@ -35,7 +35,7 @@ QSettings = None
 
 # Import durable indexing models and services
 from src.services.query_builder import build_tantivy_query, QueryBuildError
-from src.utils.fs import atomic_write_json
+from src.utils.fs import atomic_write_json, warn_if_slow_disk
 from src.models.checkpoint import (
     CheckpointConfig, IndexingCheckpoint, IndexedDocumentInfo,
     FailedDocumentInfo, IndexingStats, DurableIndexingResult,
@@ -47,6 +47,7 @@ from src.services.error_logger import ErrorLogger
 from src.services.sync_manager import SyncManager
 from src.services.metadata_resolver import resolve_document_metadata
 from src.config import (
+    APP_DATA_DIR as _APP_DATA_DIR,
     QDRANT_DIR as _QDRANT_DIR,
     TANTIVY_BASE_DIR as _TANTIVY_BASE_DIR,
     CHECKPOINTS_DIR as _CHECKPOINTS_DIR,
@@ -119,7 +120,12 @@ class IndexConfig:
     chunk_size: int = 512  # tokens
     # Files per batched embedding/upsert pass in durable indexing.
     # 1 = strict per-file processing (old behavior).
-    indexing_file_batch: int = 10
+    # 50 amortizes the fixed per-commit I/O cost (measured ~25 s per
+    # Tantivy writer commit on HDD vs ~0.05 s on NVMe, 2026-12) over more
+    # files; crash recovery re-processes at most one batch (idempotent via
+    # uuid5 point IDs). Memory headroom: 50 files x ~50 chunks x 384-d
+    # float32 embeddings ~= 4 MB per batch.
+    indexing_file_batch: int = 50
     chunk_overlap: int = 50  # tokens
 
     # Per-collection metadata schema: list of MetadataField (src.models.collection).
@@ -317,6 +323,14 @@ class UnifiedIndexService:
                 and self.config.collection_name != "umberto_documents"):
             self.config.tantivy_path = str(_TANTIVY_BASE_DIR / self.config.collection_name)
             self.config.whoosh_path = self.config.tantivy_path
+
+        # Warn once if the data directory looks like slow storage (WP11):
+        # HDD-backed tantivy/qdrant commits are dominated by fsync latency.
+        try:
+            _probe_dir = self.config.qdrant_path or str(_APP_DATA_DIR)
+            warn_if_slow_disk(_probe_dir)
+        except Exception:
+            pass  # diagnostics must never break service construction
 
         # Lazy-load embedding model only when needed (for search/indexing)
         self.embedding_model = None
