@@ -29,7 +29,12 @@ _DEFAULT_TANTIVY_DIR = str(_TANTIVY_BASE_DIR)
 # Bump when the schema changes in a way old indices can't use.  On mismatch the
 # index dir is wiped and rebuilt from scratch (the keyword index is derived
 # data; `umberto rebuild-keyword` / the worker re-creates it from Qdrant).
-INDEX_SCHEMA_VERSION = 2
+# v3 (WP10, 2026-12): publication_year became indexed=True. Tantivy 0.25's
+# add_integer_field defaults to indexed=False, so v2 indexes could NOT parse
+# any query referencing publication_year — year-filtered keyword searches
+# silently returned []. Old indexes are wiped by the marker mechanism below;
+# rebuild_keyword_index() restores them from Qdrant without re-embedding.
+INDEX_SCHEMA_VERSION = 3
 _SCHEMA_MARKER = ".umberto_schema_version"
 
 
@@ -119,7 +124,13 @@ class TantivySearch:
             schema_builder.add_text_field("journal_abbrev", stored=True, tokenizer_name="raw")
             schema_builder.add_text_field("authors", stored=True, tokenizer_name="raw")
             schema_builder.add_text_field("keywords", stored=True, tokenizer_name="raw")
-            schema_builder.add_integer_field("publication_year", stored=True)
+            # indexed=True is REQUIRED for queries (WP10): tantivy 0.25
+            # defaults to indexed=False; without it, parse_query on any
+            # publication_year term/range raises "field not declared as
+            # indexed" and the search silently returns [].
+            schema_builder.add_integer_field(
+                "publication_year", stored=True, indexed=True
+            )
             schema_builder.add_text_field("article_title", stored=True)
 
             self._schema = schema_builder.build()

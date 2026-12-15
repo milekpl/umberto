@@ -83,13 +83,25 @@ class SearchResult:
         return self.payload.get("text", "")
 
 
+def _coerce_range_bound(key: str, value: Any) -> Optional[int]:
+    """Coerce a {'min','max'} range bound to int; None if absent/unusable."""
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def build_qdrant_filter(query_filter: Optional[Dict[str, Any]] = None):
     """Build a Qdrant Filter from a plain dict (CODE_REVIEW.md 2.6, plan R6).
 
     - scalar string            -> MatchText (text match)
     - int / float / bool       -> MatchValue (exact)
     - list                     -> MatchAny (OR-join); nested lists flattened
-    - publication_year/month   -> Range equality (coerced to int)
+    - publication_year/month   -> Range equality (coerced to int);
+      {"min": y1, "max": y2} dict -> open/closed Range (WP10)
+    - dict on any other field  -> ValueError (never silently dropped)
     - empty / None / all-None  -> None
     """
     from qdrant_client.models import (
@@ -103,7 +115,26 @@ def build_qdrant_filter(query_filter: Optional[Dict[str, Any]] = None):
     for key, value in query_filter.items():
         if value is None:
             continue
-        if key in ("publication_year", "publication_month"):
+        if isinstance(value, dict):
+            # WP10: {"min": y1, "max": y2} range spec. Only the integer
+            # year/month fields support it; a dict elsewhere is a caller
+            # error — raise rather than emit a condition Qdrant rejects
+            # opaquely (or, worse, one that silently matches nothing).
+            if key not in ("publication_year", "publication_month"):
+                raise ValueError(
+                    f"Range filter ({{'min': .., 'max': ..}}) is only supported "
+                    f"for publication_year/publication_month, got {key!r}"
+                )
+            gte = _coerce_range_bound(key, value.get("min"))
+            lte = _coerce_range_bound(key, value.get("max"))
+            if gte is None and lte is None:
+                # Neither bound usable — treat like other malformed input:
+                # skip the condition (equality path also skips bad ints).
+                continue
+            conditions.append(
+                FieldCondition(key=key, range=Range(gte=gte, lte=lte))
+            )
+        elif key in ("publication_year", "publication_month"):
             try:
                 number = int(value)
             except (TypeError, ValueError):

@@ -42,6 +42,40 @@ def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
+def _int_bound(field: str, value: Any) -> int:
+    """Coerce a range bound to int; QueryBuildError on garbage."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        raise QueryBuildError(
+            f"Range bound for integer field {field!r} is not a number: {value!r}"
+        )
+
+
+def _range_clause(field: str, spec: Dict[str, Any]) -> str:
+    """WP10: {"min": y1, "max": y2} -> TQL range ``field:[min TO max]``.
+
+    Open-ended bounds become ``*`` (verified working against tantivy 0.25
+    with an indexed integer field). Only integer fields support ranges; a
+    dict on any other field is rejected — stringifying it would produce a
+    nonsense quoted match that silently filters everything away.
+    """
+    if field not in _INT_FIELDS:
+        raise QueryBuildError(
+            f"Range filter (dict with min/max) is only supported for "
+            f"integer fields, got {field!r}"
+        )
+    has_min = spec.get("min") is not None
+    has_max = spec.get("max") is not None
+    if not has_min and not has_max:
+        raise QueryBuildError(
+            f"Range filter for {field!r} needs at least one of 'min'/'max': {spec!r}"
+        )
+    lo = "*" if not has_min else str(_int_bound(field, spec["min"]))
+    hi = "*" if not has_max else str(_int_bound(field, spec["max"]))
+    return f"{field}:[{lo} TO {hi}]"
+
+
 def _value_clause(field: str, value: Any) -> str:
     if field in _INT_FIELDS:
         try:
@@ -56,6 +90,9 @@ def _value_clause(field: str, value: Any) -> str:
 def _field_filter(field: str, values: Union[Any, List[Any]]) -> str:
     if not _FIELD_RE.match(field) or field not in ALLOWED_FIELDS:
         raise QueryBuildError(f"Unknown or invalid filter field: {field!r}")
+    if isinstance(values, dict):
+        # WP10: {"min": .., "max": ..} range spec on an integer field.
+        return _range_clause(field, values)
     if isinstance(values, (list, tuple, set)):
         if not values:
             raise QueryBuildError(f"Empty value list for filter field {field!r}")
