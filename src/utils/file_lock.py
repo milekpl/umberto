@@ -96,3 +96,36 @@ def file_lock(path: str, blocking: bool = True):
         if fd is not None:
             _release_lock(fd)
             os.close(fd)
+
+
+def remove_lock_file_if_free(path, logger=None) -> bool:
+    """Delete the lock file at *path* only if no other context holds it.
+
+    Probe-then-delete: try-acquire the lock non-blocking (platform-correct
+    via file_lock — msvcrt on Windows, flock on POSIX); unlink only after
+    the probe lock is released. (Windows refuses to delete a file whose
+    handle is still open, so the unlink cannot happen inside the probe.)
+    The probe/unlink race window is negligible: a concurrent holder that
+    re-locks in between makes our unlink fail with FileNotFoundError,
+    which is swallowed — never worse than the old unconditional delete.
+
+    Replaces two broken patterns (WP7, 2026-12):
+    - unconditional unlink at service close → raced with a live worker;
+    - fcntl-only probe → ImportError on Windows, lock never cleaned up.
+
+    Returns True if the file was deleted, False if it was missing or held.
+    """
+    if not os.path.exists(path):
+        return False
+    try:
+        with file_lock(path, blocking=False):
+            pass  # acquired → nobody else holds it; released on exit
+    except OSError:
+        if logger is not None:
+            logger.warning("Lock file %s is held by another process — keeping it", path)
+        return False
+    try:
+        os.unlink(path)
+        return True
+    except OSError:
+        return False

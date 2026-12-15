@@ -14,6 +14,7 @@ from typing import List, Dict, Optional, Tuple, Any
 from dataclasses import dataclass, asdict
 import logging
 from src.config import QDRANT_DIR as _QDRANT_DIR
+from src.utils.file_lock import remove_lock_file_if_free
 
 logger = logging.getLogger(__name__)
 
@@ -886,26 +887,14 @@ class LocalQdrantManager(QdrantManager):
 
     def close(self) -> None:
         """Close Qdrant and optionally delete lock file."""
-        # Only delete lock file in local mode if we can verify it's safe
+        # Only delete lock file in local mode, and only when no other
+        # process/context holds it. WP7: the old fcntl probe raised
+        # ImportError on Windows (lock never cleaned up); probe-then-delete
+        # now goes through src/utils/file_lock.py (msvcrt/flock).
         if self.config.connection_mode == "local" and self.config.path:
             lock_path = Path(self.config.path) / ".lock"
-            if lock_path.exists():
-                try:
-                    # Check if another process has the lock by trying to open it exclusively
-                    # If successful, no other process is using it
-                    import fcntl
-                    try:
-                        with open(lock_path, 'a') as f:
-                            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                            # We got the lock, safe to delete
-                            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-                            lock_path.unlink()
-                            logger.info("Deleted Qdrant lock file")
-                    except (IOError, OSError):
-                        # Another process has the lock, don't delete
-                        logger.warning("Qdrant lock file is in use by another process, keeping it")
-                except Exception as e:
-                    logger.warning(f"Could not delete lock file: {e}")
+            if remove_lock_file_if_free(lock_path, logger=logger):
+                logger.info("Deleted Qdrant lock file")
 
         # Then close client
         super().close()

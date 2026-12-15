@@ -35,6 +35,7 @@ QSettings = None
 
 # Import durable indexing models and services
 from src.services.query_builder import build_tantivy_query, QueryBuildError
+from src.utils.file_lock import remove_lock_file_if_free
 from src.utils.fs import atomic_write_json, warn_if_slow_disk
 from src.models.checkpoint import (
     CheckpointConfig, IndexingCheckpoint, IndexedDocumentInfo,
@@ -1622,14 +1623,13 @@ class UnifiedIndexService:
             if hasattr(self.tantivy, 'close'):
                 self.tantivy.close()
 
-        # Delete lock file to allow clean restart
-        lock_path = Path(self.config.qdrant_path) / ".lock"
-        if lock_path.exists():
-            try:
-                lock_path.unlink()
-                logger.info("Released Qdrant lock file")
-            except Exception as e:
-                logger.warning(f"Could not delete lock file: {e}")
+        # Delete lock file to allow clean restart — but only when no other
+        # process/context holds it (WP7: the old unconditional unlink raced
+        # with a live worker; probe-then-delete uses the platform-correct
+        # msvcrt/flock locking).
+        remove_lock_file_if_free(
+            Path(self.config.qdrant_path) / ".lock", logger=logger
+        )
 
     def _fuse_results(
         self, semantic: List, keyword: List, top_k: int
