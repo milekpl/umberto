@@ -45,6 +45,12 @@ class QdrantConfig:
     prefer_grpc: bool = False  # Use HTTP for compatibility
     force_recreate: bool = False
 
+    # WP8: scalar int8 quantization for NEW collections (~3-4x RAM cut,
+    # small recall loss on 384-d MiniLM). Default off -> existing
+    # collections and default behavior untouched. Create-time only:
+    # existing collections are never migrated (would need re-index).
+    quantize: bool = False
+
 
 @dataclass
 class EmbeddingPoint:
@@ -317,6 +323,27 @@ class QdrantManager:
             HnswConfigDiff,
         )
 
+        quantization_config = None
+        if getattr(self.config, "quantize", False):
+            # WP8: scalar int8 quantization (create-time only). always_ram
+            # keeps the quantized vectors resident — the whole point is
+            # the RAM cut, not swapping.
+            # qdrant-client 1.16: the top-level QuantizationConfig name is
+            # a Union alias (not a model); the scalar-int8 model is
+            # ScalarQuantization(scalar=ScalarQuantizationConfig(...)) and
+            # the enum is ScalarType (QuantizationType does not exist).
+            from qdrant_client.models import (
+                ScalarQuantization,
+                ScalarQuantizationConfig,
+                ScalarType,
+            )
+
+            quantization_config = ScalarQuantization(
+                scalar=ScalarQuantizationConfig(
+                    type=ScalarType.INT8, always_ram=True
+                )
+            )
+
         try:
             collection_name = self.config.collection_name
 
@@ -348,6 +375,7 @@ class QdrantManager:
                         m=16, ef_construct=200, full_scan_threshold=10000
                     ),
                 ),
+                quantization_config=quantization_config,
             )
 
             self._collection_initialized = True
@@ -897,6 +925,7 @@ class LocalQdrantManager(QdrantManager):
         connection_mode: str = "local",
         server_url: str = "http://127.0.0.1:6333",
         api_key: str = "",
+        quantize: bool = False,
     ):
         # For local mode, ensure data directory exists
         if connection_mode == "local":
@@ -909,6 +938,7 @@ class LocalQdrantManager(QdrantManager):
             path=data_dir if connection_mode == "local" else None,
             url=server_url if connection_mode in ("docker", "cloud") else None,
             api_key=api_key if connection_mode == "cloud" else "",
+            quantize=quantize,
         )
         super().__init__(config)
 

@@ -95,6 +95,10 @@ class IndexConfig:
     qdrant_connection_mode: str = "docker"
     qdrant_url: str = field(default_factory=lambda: _QDRANT_URL)
     qdrant_api_key: str = ""
+    # WP8: scalar int8 quantization for NEW collections (~3-4x RAM cut,
+    # small recall loss on 384-d MiniLM). Default off; create-time only —
+    # existing collections are not migrated.
+    qdrant_quantize: bool = False
 
     # Embedding
     # Use paraphrase-multilingual-MiniLM-L12-v2 (384d, fast on CPU, Polish support)
@@ -378,6 +382,7 @@ class UnifiedIndexService:
                 connection_mode=self.config.qdrant_connection_mode,
                 server_url=self.config.qdrant_url,
                 api_key=self.config.qdrant_api_key,
+                quantize=bool(getattr(self.config, "qdrant_quantize", False)),
             )
             self.qdrant.ensure_ready()
 
