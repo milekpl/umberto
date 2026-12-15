@@ -146,3 +146,45 @@ full `pytest tests/` + WP-B after-run → impact report (append results to this 
 - New `_t()` literals need `_I18N_PL` entries.
 - Qdrant point IDs are mixed-scheme — address points by payload fields (chunk_id).
 - Embeddings mocked in unit tests; real GPU only in benchmarks.
+## Measurement log & plan revisions (2026-12-16)
+
+### Disk is the dominant factor (changes priorities)
+- `Get-PhysicalDisk`: C: = KINGSTON SNV2S1000G **NVMe SSD**; D: = TOSHIBA HDWD240
+  **7200rpm SATA HDD**. The repo AND production data (`APP_DATA_DIR =
+  D:\git\umberto\data`; `data/tantivy` = **3.1 GB** across Zotero/Interactivism/
+  test_collection) live on the HDD. Docker Qdrant volume is in WSL2 (NVMe side).
+- Raw fsync micro-benchmark (30 samples): bare `fsync(4KB)` median **26.4 ms on D:**
+  vs 0.1 ms on C:; `write+fsync` cycle median **182 ms on D:** vs 0.4 ms on C: (~450×).
+- Tantivy `IndexWriter` commit (10 docs × 1.4 KB text) = **21–31 s on D: (HDD)** vs
+  **0.14 s on C: (NVMe)** — ~137 write+fsync cycles per commit × ~182 ms ≈ the fixed
+  per-commit overhead. Payload size is irrelevant (240 B docs commit just as slowly).
+- Production impact: every `add_documents` batch (default `indexing_file_batch=10`)
+  pays a ~25 s fixed tantivy commit cost. This — not the GPU, not Python — dominates
+  durable indexing wall time on this machine.
+
+### WP2 verdict: SKIP (measured, no win, high migration cost)
+- Control experiment (same schema ± `text` stored, 3 runs each, D: HDD):
+  stored=True commits 23.9/25.7/24.8 s; stored=False commits 26.2/25.2/26.2 s.
+  **No improvement** — the fixed HDD commit overhead dwarfs the store payload.
+- Migration would wipe + rebuild 3.1 GB of keyword index on the slowest disk.
+  Not worth it. The text duplication (Qdrant payload + Tantivy store) stays.
+
+### New WP11 — amortize commit overhead (replaces WP2 as the write-path win)
+- Raise default `indexing_file_batch` 10 → 50 (memory headroom is ample: 50 files ×
+  ~50 chunks × 384-d float32 ≈ 4 MB per batch; checkpoint granularity stays per-file;
+  crash recovery re-processes at most one batch, idempotent via uuid5 point IDs).
+- Add slow-disk heuristic warning: probe `write+fsync(4KB)` latency on APP_DATA_DIR at
+  service init; if median > ~50 ms, log a warning recommending `UMBERTO_DATA_DIR` on
+  SSD (expected gain: ~25 s → ~0.05 s per tantivy commit).
+
+### Benchmark environment note
+- Bench tantivy dir lives on D: (HDD) by default → B1 wall time is commit-overhead
+  dominated. This is realistic for production but makes code-level deltas hard to see;
+  B5 (touch-all) and B1 batch-count effects remain clearly measurable.
+- Pre-WP3 smoke evidence for B5 exists: touch-all flagged **20/20** files and
+  re-indexed them (27–121 s). Post-WP3 B5 should flag **0** (hash-proven identical).
+
+### Progress
+- WP0 done (commit 50d5983). WP1 done (a319055, 2 tests). WP3 done (2fa9d31, 7 tests).
+  WP4 done (66ed1f1): chunk_count single-pass; **tolist micro-opt measured as a
+  negative result** (bulk `.tolist()` 0.62× slower at 60k rows — loop kept, comment added).
