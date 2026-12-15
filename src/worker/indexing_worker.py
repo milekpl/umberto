@@ -734,23 +734,34 @@ class IndexingWorker:
             self._queue.mark_done(job.job_id, final_status)
 
             # Housekeeping: prune indexed pointers to files that no longer
-            # exist on disk (Zotero re-saves/moves items -> dead paths). Best
-            # effort — a prune failure must not fail an indexing job that
-            # already succeeded.
-            try:
-                prune_result = service.prune_orphans()
+            # exist on disk (Zotero re-saves/moves items -> dead paths).
+            # WP6: FULL jobs only — prune_orphans() scrolls the entire
+            # collection and dominated incremental runs on large indexes.
+            # New-only jobs leave dead pointers until the next full job or
+            # a manual prune (Collections tab / CLI `prune`). Best effort —
+            # a prune failure must not fail an indexing job that already
+            # succeeded.
+            if not new_only:
+                try:
+                    prune_result = service.prune_orphans()
+                    logger.info(
+                        "Post-job prune for %s: checked=%s missing=%s "
+                        "(duplicate_of_live=%s, gone=%s) deleted=%s failed=%s",
+                        job.collection, prune_result["checked"],
+                        prune_result["missing"], prune_result["duplicate_of_live"],
+                        prune_result["gone"], prune_result["deleted"],
+                        prune_result["failed"],
+                    )
+                except Exception as prune_exc:
+                    logger.warning(
+                        "Post-job prune for %s failed (non-fatal): %s",
+                        job.collection, prune_exc,
+                    )
+            else:
                 logger.info(
-                    "Post-job prune for %s: checked=%s missing=%s "
-                    "(duplicate_of_live=%s, gone=%s) deleted=%s failed=%s",
-                    job.collection, prune_result["checked"],
-                    prune_result["missing"], prune_result["duplicate_of_live"],
-                    prune_result["gone"], prune_result["deleted"],
-                    prune_result["failed"],
-                )
-            except Exception as prune_exc:
-                logger.warning(
-                    "Post-job prune for %s failed (non-fatal): %s",
-                    job.collection, prune_exc,
+                    "Job %s: new_only run — post-job orphan prune skipped "
+                    "(full-corpus scroll); run a manual prune after "
+                    "bulk deletions", job.job_id,
                 )
             final_prog = {
                 "indexed": result.successful_files,

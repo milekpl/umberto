@@ -241,10 +241,13 @@ class TestAutoResumeOnlyCrashRecovery:
 
 
 class TestWorkerAutoPrune:
-    """A completed indexing job must trigger best-effort orphan pruning so
-    dead file pointers (Zotero re-saves/moves) don't accumulate."""
+    """WP6: orphan pruning runs only after FULL jobs. prune_orphans()
+    scrolls the whole collection, which dominated incremental runs; the
+    new-only flow rarely removes pointers, and manual prune stays available
+    (Collections tab / CLI). Dead pointers from incremental runs are cleaned
+    by the next full job or a manual prune."""
 
-    def test_completed_job_triggers_prune(self, tmp_path, monkeypatch):
+    def test_full_job_triggers_prune(self, tmp_path, monkeypatch):
         worker, _ = _make_worker(tmp_path, monkeypatch)
         src = tmp_path / "src"
         src.mkdir()
@@ -264,12 +267,37 @@ class TestWorkerAutoPrune:
 
         job = iw.IndexingJob(
             job_id="j-prune", collection="col1", input_dir=str(src),
-            options={"new_only": True}, submitted_at="now", status="pending",
+            options={"new_only": False}, submitted_at="now", status="pending",
         )
         worker._process_job(job)
 
         fake_service.index_documents_durable.assert_called_once()
         fake_service.prune_orphans.assert_called_once()
+
+    def test_new_only_job_skips_prune(self, tmp_path, monkeypatch):
+        """WP6: incremental (new_only) jobs must NOT pay the full-corpus
+        prune scroll after every run."""
+        worker, _ = _make_worker(tmp_path, monkeypatch)
+        src = tmp_path / "src"
+        src.mkdir()
+        (src / "a.txt").write_text("hello world")
+
+        fake_service = MagicMock()
+        fake_service.get_new_or_changed_files.side_effect = lambda files: files
+        fake_service.load_checkpoint.return_value = None
+        fake_service.index_documents_durable.return_value = SimpleNamespace(
+            successful_files=1, total_files=1, failed_files=0,
+        )
+        monkeypatch.setattr(iw, "UnifiedIndexService", lambda config: fake_service)
+
+        job = iw.IndexingJob(
+            job_id="j-no-prune", collection="col1", input_dir=str(src),
+            options={"new_only": True}, submitted_at="now", status="pending",
+        )
+        worker._process_job(job)
+
+        fake_service.index_documents_durable.assert_called_once()
+        fake_service.prune_orphans.assert_not_called()
 
     def test_prune_failure_does_not_fail_the_job(self, tmp_path, monkeypatch):
         worker, _ = _make_worker(tmp_path, monkeypatch)
@@ -288,7 +316,7 @@ class TestWorkerAutoPrune:
 
         job = iw.IndexingJob(
             job_id="j-prune-fail", collection="col1", input_dir=str(src),
-            options={"new_only": True}, submitted_at="now", status="pending",
+            options={"new_only": False}, submitted_at="now", status="pending",
         )
         worker._queue.enqueue(job)
         worker._process_job(job)  # must not raise
