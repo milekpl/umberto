@@ -700,10 +700,29 @@ class UnifiedIndexService:
         )
         return set()
 
+    def _file_content_hash(self, path: str) -> str:
+        """md5 of the raw file bytes, streamed (1 MiB blocks).
+
+        Used to prove that a file whose mtime/size changed is still
+        byte-identical (touch/copy), avoiding a full re-index. Raises
+        OSError on unreadable files; callers treat that as "changed".
+        """
+        h = hashlib.md5()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        return h.hexdigest()
+
     def get_new_or_changed_files(self, files: List[str]) -> List[str]:
         """Return the subset of *files* that is new or changed since the
-        last index, based on the per-file mtime/size baselines stored in
-        the sidecar (`indexed_file_stats`).
+        last index, based on the per-file baselines stored in the sidecar
+        (`indexed_file_stats`: mtime, size, and — since WP3 — an md5 of
+        the raw file bytes).
+
+        When mtime/size differ but a stored hash exists, the current
+        content hash decides: identical bytes -> skip and refresh the
+        baseline; differing bytes (or unreadable file, or legacy baseline
+        without a hash) -> re-index (safe default).
 
         Legacy sidecars (path list only, no stats) are bootstrapped from
         the filesystem on first use: existing files are treated as
@@ -758,6 +777,7 @@ class UnifiedIndexService:
         stats = stats or {}
 
         result = []
+        refreshed = False
         for f in files:
             if f not in indexed:
                 result.append(f)
@@ -769,8 +789,30 @@ class UnifiedIndexService:
             info = stats.get(f)
             if info is None:
                 result.append(f)  # indexed but no baseline — re-index to be safe
-            elif st.st_size != info.get("size") or st.st_mtime != info.get("mtime"):
-                result.append(f)
+                continue
+            if st.st_size == info.get("size") and st.st_mtime == info.get("mtime"):
+                continue  # untouched — fast path, no hashing
+            # mtime/size differ: consult the content hash when available.
+            stored_hash = info.get("hash")
+            if stored_hash:
+                try:
+                    current_hash = self._file_content_hash(f)
+                except OSError:
+                    current_hash = None
+                if current_hash == stored_hash:
+                    # Byte-identical; only mtime (or size-preserving copy)
+                    # changed. Refresh the baseline so the next run takes
+                    # the fast path without re-hashing.
+                    stats[f] = {
+                        "mtime": st.st_mtime,
+                        "size": st.st_size,
+                        "hash": stored_hash,
+                    }
+                    refreshed = True
+                    continue
+            result.append(f)
+        if refreshed:
+            self._save_metadata(set(indexed), file_stats=stats)
         return result
 
     def _scroll_indexed_files(self) -> set:
@@ -2490,9 +2532,14 @@ class UnifiedIndexService:
                         # incremental change detection.
                         try:
                             _st = os.stat(file_path)
-                            _tracked_file_stats[file_path] = {
-                                "mtime": _st.st_mtime, "size": _st.st_size,
-                            }
+                            _entry = {"mtime": _st.st_mtime, "size": _st.st_size}
+                            try:
+                                # Content hash lets future runs prove that
+                                # a touched file is byte-identical (WP3).
+                                _entry["hash"] = self._file_content_hash(file_path)
+                            except OSError:
+                                pass  # legacy-style entry: touch => re-index
+                            _tracked_file_stats[file_path] = _entry
                         except OSError:
                             pass
 
