@@ -2,9 +2,9 @@
 
 Full-payload reads transfer every chunk's text over the wire. The search
 hot path, the indexed-files sidecar scan, and the document listing only
-need a handful of metadata fields; text stays in the payload (doc-get
-depends on it) but is only fetched where it is consumed (doc-get scroll,
-sync_tantivy rebuild).
+need a handful of metadata fields; text rides in the search payload (R17
+re-added it: one search RPC beats a broken second round-trip) but the
+hot path must never request `with_payload=True`.
 """
 
 from types import SimpleNamespace
@@ -13,13 +13,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.services.index_service import IndexConfig, UnifiedIndexService
-from src.services.qdrant_manager import QdrantManager
-
-SEARCH_PAYLOAD_FIELDS = [
-    "uuid", "doc_id", "chunk_id", "file_path", "title", "metadata",
-    "doi", "article_title", "journal", "journal_abbrev", "authors",
-    "keywords", "publication_year", "mtime",
-]
+from src.services.qdrant_manager import QdrantManager, SEARCH_PAYLOAD_FIELDS
 
 
 def _bare_qdrant_manager(client: MagicMock) -> QdrantManager:

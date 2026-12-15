@@ -66,22 +66,39 @@ def _service(tmp_path, qdrant_hits, tantivy_hits=None):
 class TestRetrieveTextsManager:
     """Pins the real QdrantManager.retrieve_texts client contract."""
 
-    def test_single_retrieve_call_with_text_only_payload(self):
+    def test_single_scroll_call_with_chunk_id_text_payload(self):
+        """retrieve_texts uses a filtered SCROLL on chunk_id, never retrieve
+        by point ID: the corpus has mixed point-ID schemes (legacy uint +
+        uuid5), so chunk_id is not a valid point ID."""
         from src.services.qdrant_manager import QdrantManager, QdrantConfig
         from unittest.mock import MagicMock
 
         mgr = QdrantManager(QdrantConfig(connection_mode="docker", url="http://127.0.0.1:6333"))
         client = MagicMock()
         mgr._client = client
-        client.retrieve.return_value = [
-            types.SimpleNamespace(id="c1", payload={"text": "T1"}),
-            types.SimpleNamespace(id="c2", payload={}),  # no text -> dropped
+        # Simulate the server honoring the scroll filter: first call returns
+        # c1 (with text) and c2 (no text); the retry for c2 alone returns
+        # nothing usable -> found_any=False -> loop breaks.
+        client.scroll.side_effect = [
+            (
+                [
+                    types.SimpleNamespace(payload={"chunk_id": "c1", "text": "T1"}),
+                    types.SimpleNamespace(payload={"chunk_id": "c2"}),
+                ],
+                False,
+            ),
+            ([types.SimpleNamespace(payload={"chunk_id": "c2"})], False),
         ]
         out = mgr.retrieve_texts(["c1", "c2"])
         assert out == {"c1": "T1"}
-        kwargs = client.retrieve.call_args.kwargs
-        assert kwargs["ids"] == ["c1", "c2"]
-        assert kwargs["with_payload"] == ["text"]
+        client.retrieve.assert_not_called()
+        kwargs = client.scroll.call_args_list[0].kwargs
+        assert kwargs["with_payload"] == ["chunk_id", "text"]
+        assert kwargs["with_vectors"] is False
+        # The scroll filter matches the requested chunk_ids
+        conds = kwargs["scroll_filter"].must
+        assert conds[0].key == "chunk_id"
+        assert set(conds[0].match.any) == {"c1", "c2"}
 
     def test_empty_ids_no_rpc(self):
         from src.services.qdrant_manager import QdrantManager, QdrantConfig
@@ -92,6 +109,7 @@ class TestRetrieveTextsManager:
         mgr._client = client
         assert mgr.retrieve_texts([]) == {}
         client.retrieve.assert_not_called()
+        client.scroll.assert_not_called()
 
 
 class TestSnippetBulkFetch:
