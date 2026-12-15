@@ -284,21 +284,12 @@ class TantivySearch:
             # duplicates. Delete + insert share a single writer so there is
             # only one commit instead of two.
             #
-            # Deletion strategy: one OR-query per 512 chunk_ids instead of one
-            # delete op per chunk_id. On a large index the per-term storm
-            # (3,500+ ops per batch) dominated the write path; a query op
-            # scales with matched docs, not with the number of terms.
+            # Deletion strategy (WP9): batched OR-queries via the shared
+            # _delete_chunk_ids_batched helper — the SAME path _delete_by_chunks
+            # now uses, so the two deletion paths cannot drift apart.
             with self._index.writer() as writer:
                 chunk_ids = [doc.get("chunk_id", "") for doc in docs if doc.get("chunk_id")]
-                deleted = 0
-                for start in range(0, len(chunk_ids), self._DELETE_QUERY_CHUNK):
-                    group = chunk_ids[start : start + self._DELETE_QUERY_CHUNK]
-                    # Quote each value so any future special characters in a
-                    # chunk_id can't break the TQL parse.
-                    query = " OR ".join(f'chunk_id:"{cid}"' for cid in group)
-                    deleted += writer.delete_documents_by_query(
-                        self._index.parse_query(query)
-                    )
+                deleted = self._delete_chunk_ids_batched(writer, chunk_ids)
                 if deleted > 0:
                     logger.info(f"Removed {deleted} stale docs for {len(chunk_ids)} chunk_ids before re-indexing")
 
@@ -517,19 +508,51 @@ class TantivySearch:
             return 0
         try:
             if not self._use_tantivy:
+                id_set = set(chunk_ids)
                 before = len(self._in_memory_docs)
-                self._in_memory_docs = [d for d in self._in_memory_docs if d.get("chunk_id") not in chunk_ids]
+                self._in_memory_docs = [d for d in self._in_memory_docs if d.get("chunk_id") not in id_set]
                 return before - len(self._in_memory_docs)
 
-            with self._index.writer() as writer:
-                total = 0
-                for cid in chunk_ids:
-                    total += writer.delete_documents_by_term("chunk_id", cid)
+            # delete_documents_by_query's binding return value is UNRELIABLE
+            # (verified 2026-12: returned 3 for a non-existent id, 4 on a
+            # 1-doc index) — derive the exact count from a num_docs delta
+            # around the writer instead.
             self._index.reload()
-            return total
+            before = self._index.searcher().num_docs
+            with self._index.writer() as writer:
+                self._delete_chunk_ids_batched(writer, chunk_ids)
+            self._index.reload()
+            after = self._index.searcher().num_docs
+            return max(0, before - after)
         except Exception as e:
             logger.error(f"_delete_by_chunks failed: {e}")
             return 0
+
+    def _delete_chunk_ids_batched(self, writer, chunk_ids: List[str]) -> int:
+        """Delete docs whose chunk_id is in *chunk_ids*, batched as OR-queries.
+
+        WP9: single deletion implementation shared by add_documents (stale-doc
+        cleanup before re-index) and _delete_by_chunks (orphan pruning). One
+        OR-query per _DELETE_QUERY_CHUNK ids instead of one delete op per
+        chunk_id: on a large index the per-term storm (3,500+ ops per batch)
+        dominated the write path; a query op scales with matched docs, not
+        with the number of terms.
+
+        WARNING: the returned count is the binding's raw sum and is
+        UNRELIABLE (see tests/test_keyword_search.py docstring and
+        _delete_by_chunks, which measures num_docs deltas instead).
+        Callers needing an exact count must not trust this value.
+        """
+        deleted = 0
+        for start in range(0, len(chunk_ids), self._DELETE_QUERY_CHUNK):
+            group = chunk_ids[start : start + self._DELETE_QUERY_CHUNK]
+            # Quote each value so any future special characters in a
+            # chunk_id can't break the TQL parse.
+            query = " OR ".join(f'chunk_id:"{cid}"' for cid in group)
+            deleted += writer.delete_documents_by_query(
+                self._index.parse_query(query)
+            )
+        return deleted
 
     def optimize(self) -> None:
         """Optimize index for better search performance."""
