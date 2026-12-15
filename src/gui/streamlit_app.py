@@ -74,6 +74,21 @@ def _run_search(index_service, query: str, search_mode: str, top_k: int, offset:
     return index_service.search(query, top_k=top_k, offset=offset, mode=mode,
                                 query_filter=query_filter)
 
+def _paginate_search_results(results, page_size: int):
+    """Split service results into a display page and a has_more flag.
+
+    UnifiedIndexService.search() slices ``deduped[offset:offset+top_k]``,
+    so a full page cannot distinguish "exactly this many results" from
+    "more available". Callers request ``page_size + 1`` rows; the extra
+    lookahead row decides whether a next page exists. Pure function —
+    *results* is not mutated.
+    """
+    if not results:
+        return [], False
+    if len(results) > page_size:
+        return list(results[:page_size]), True
+    return list(results), False
+
 def _collect_metadata_filters(schema, raw_values: dict) -> dict:
     """Convert raw GUI text inputs into a query_filter dict."""
     out: dict = {}
@@ -1088,32 +1103,35 @@ tab_search, tab_documents, tab_collections, tab_settings = st.tabs(
 # ---------------------------------------------------------------------------
 
 with tab_search:
-    query = st.text_input(_t("Search"), placeholder=_t("Enter your search query..."), label_visibility="collapsed")
+    with st.form("search_form"):
+        query = st.text_input(_t("Search"), placeholder=_t("Enter your search query..."), label_visibility="collapsed")
 
-    search_mode = st.radio(
-        _t("Search Mode"),
-        options=[k for k, _ in _SEARCH_MODE_OPTIONS],
-        format_func=lambda v: _t(_SEARCH_MODE_LABELS.get(v, v)),
-        horizontal=True,
-    )
+        search_mode = st.radio(
+            _t("Search Mode"),
+            options=[k for k, _ in _SEARCH_MODE_OPTIONS],
+            format_func=lambda v: _t(_SEARCH_MODE_LABELS.get(v, v)),
+            horizontal=True,
+        )
 
-    # Page size (results per page) — session-persistent.
-    _page_size = st.selectbox(
-        _t("Page size"), options=[10, 20, 50], index=0,
-        key="_page_size", format_func=lambda v: f"{v} per page",
-    )
+        # Page size (results per page) — session-persistent.
+        _page_size = st.selectbox(
+            _t("Page size"), options=[10, 20, 50], index=0,
+            key="_page_size", format_func=lambda v: f"{v} per page",
+        )
 
-    # Per-collection metadata filters (schema-driven; hidden when the
-    # collection declares no schema).
-    _meta_schema = _get_metadata_schema(selected_collection)
-    query_filter = None
-    if _meta_schema:
-        _raw_filters: dict = {}
-        with st.expander(_t("Metadata filters")):
-            for _mf in _meta_schema:
-                _raw_filters[_mf.key] = st.text_input(
-                    _mf.label or _mf.key, key=f"meta_filter_{_mf.key}")
-        query_filter = _collect_metadata_filters(_meta_schema, _raw_filters) or None
+        # Per-collection metadata filters (schema-driven; hidden when the
+        # collection declares no schema).
+        _meta_schema = _get_metadata_schema(selected_collection)
+        query_filter = None
+        if _meta_schema:
+            _raw_filters: dict = {}
+            with st.expander(_t("Metadata filters")):
+                for _mf in _meta_schema:
+                    _raw_filters[_mf.key] = st.text_input(
+                        _mf.label or _mf.key, key=f"meta_filter_{_mf.key}")
+            query_filter = _collect_metadata_filters(_meta_schema, _raw_filters) or None
+
+        st.form_submit_button(_t("Search"), type="primary")
 
     # Reset to page 0 when the search identity changes
     query_key = (selected_collection, search_mode, query,
@@ -1138,7 +1156,8 @@ with tab_search:
                 # Single code path for all modes (see _run_search): doc-level
                 # dedup, safe query building, consistent chunk pagination.
                 results = _run_search(
-                    index_service, query, search_mode, _page_size, offset,
+                    index_service, query, search_mode, _page_size + 1, offset,
+                    # ^ +1 lookahead row: decides has_more (WP5)
                     query_filter=query_filter
                 )
 
@@ -1149,14 +1168,10 @@ with tab_search:
     st.divider()
 
     if results is not None and query:
-        # Deduplicate by doc_id — keep the best chunk per document
-        seen: dict = {}
-        for r in results:
-            if r.doc_id not in seen or r.final_score > seen[r.doc_id].final_score:
-                seen[r.doc_id] = r
-        deduped = sorted(seen.values(), key=lambda x: x.final_score, reverse=True)
-
-        has_more = len(deduped) >= _page_size
+        # The service already dedups by doc_id and sorts by score
+        # (UnifiedIndexService.search steps 5-6) — no client-side dedup
+        # needed. The +1 lookahead row decides has_more (WP5).
+        deduped, has_more = _paginate_search_results(results, _page_size)
 
         if deduped:
             st.write(f"**Page {page + 1}**" + ("" if has_more else _t(" \u2014 end of results")))
