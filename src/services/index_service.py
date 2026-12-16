@@ -146,6 +146,13 @@ class IndexConfig:
     # Skip embedding loading (for rebuild-keyword which doesn't need embeddings)
     skip_embedding: bool = False
 
+    # OCR fallback for scanned PDFs/DJVUs (Pleias-OCR ONNX, CPU).
+    # Triggered when extraction reports a missing text layer or returns
+    # empty text; renders pages and recognizes them (~1-1.5 s/page).
+    ocr_enabled: bool = True
+    ocr_dpi: int = 200
+    ocr_max_pages: int = 600
+
     @staticmethod
     def _normalize_device(device: str) -> str:
         """Normalize device string to valid values."""
@@ -392,6 +399,7 @@ class UnifiedIndexService:
         self._init_qdrant()
         self._init_tantivy()
         self._init_extractor()
+        self._init_ocr()
         self._init_embedding()
         # Start the embedding model loading in the background now, so the
         # first semantic search doesn't stall 10-60 s on model load.
@@ -458,6 +466,58 @@ class UnifiedIndexService:
         except Exception as e:
             logger.error(f"Extractor init failed: {e}")
             self.extractor = None
+
+    def _init_ocr(self) -> None:
+        """Initialize the OCR fallback service (model loads lazily)."""
+        try:
+            from .ocr_service import OcrService
+
+            self.ocr = OcrService(
+                dpi=self.config.ocr_dpi,
+                max_pages=self.config.ocr_max_pages,
+                enabled=self.config.ocr_enabled,
+            )
+            logger.info("OCR fallback service initialized (lazy model load)")
+        except Exception as e:
+            logger.error(f"OCR init failed: {e}")
+            self.ocr = None
+
+    def _ocr_fallback(self, extracted, file_path: str, force: bool = False):
+        """OCR a document whose extraction reported a missing text layer.
+
+        Returns a successful ExtractedDocument, or None when OCR is
+        disabled, the error is not a text-layer problem (corrupt files
+        stay failed), or the OCR run failed. ``force`` covers the
+        succeeded-but-empty case (scanned PDFs whose extractor returned
+        blank text). The OCR path bypasses the 100 MB extractor limit:
+        pdfium/djvu-rs stream large scans fine.
+        """
+        ocr = getattr(self, "ocr", None)
+        if ocr is None or not ocr.enabled:
+            return None
+        from .document_extractor import ExtractedDocument
+        from .ocr_service import OcrService
+
+        ext = Path(file_path).suffix.lower()
+        thin = force and len((extracted.text or "").strip()) < 50
+        if not (OcrService.is_ocr_candidate(extracted.error, ext) or thin):
+            return None
+        result = ocr.ocr_file(file_path)
+        if not result.success:
+            logger.warning("OCR fallback failed for %s: %s", file_path, result.error)
+            return None
+        logger.info(
+            "OCR extracted %d pages / %d chars from %s",
+            result.pages_ocr, len(result.text), file_path,
+        )
+        return ExtractedDocument(
+            file_path=file_path,
+            title=Path(file_path).stem,
+            text=result.text,
+            metadata=dict(result.metadata),
+            success=True,
+            error=None,
+        )
 
     def _init_embedding(self) -> None:
         """Initialize embedding service (lazy - only loads when needed)."""
@@ -1084,15 +1144,19 @@ class UnifiedIndexService:
         logger.debug(f"Processing file: {file_path}")
         extracted = self.extractor.extract(file_path)
         if not extracted.success:
-            return IndexedDocument(
-                doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
-                file_path=file_path,
-                title=title or Path(file_path).stem,
-                chunk_count=0,
-                processing_time_ms=0,
-                success=False,
-                error=extracted.error,
-            )
+            ocr_doc = self._ocr_fallback(extracted, file_path)
+            if ocr_doc is not None:
+                extracted = ocr_doc
+            else:
+                return IndexedDocument(
+                    doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
+                    file_path=file_path,
+                    title=title or Path(file_path).stem,
+                    chunk_count=0,
+                    processing_time_ms=0,
+                    success=False,
+                    error=extracted.error,
+                )
 
         # 2. Generate doc_id and content hash
         doc_id = f"doc_{hashlib.md5(file_path.encode()).hexdigest()[:12]}"
@@ -1108,6 +1172,18 @@ class UnifiedIndexService:
             file_path=file_path,
             title=title or extracted.title,
         )
+
+        if not chunks:
+            # Extraction succeeded but text is empty/thin: scanned PDF.
+            ocr_doc = self._ocr_fallback(extracted, file_path, force=True)
+            if ocr_doc is not None:
+                extracted = ocr_doc
+                chunks = chunker.chunk_with_metadata(
+                    text=ocr_doc.text,
+                    doc_id=doc_id,
+                    file_path=file_path,
+                    title=title or ocr_doc.title,
+                )
 
         if not chunks:
             return IndexedDocument(
@@ -1248,8 +1324,12 @@ class UnifiedIndexService:
         try:
             extracted = self.extractor.extract(file_path)
             if not extracted.success:
-                logger.warning(f"Failed to extract: {file_path} - {extracted.error}")
-                return file_path, IndexedDocument(
+                ocr_doc = self._ocr_fallback(extracted, file_path)
+                if ocr_doc is not None:
+                    extracted = ocr_doc
+                else:
+                    logger.warning(f"Failed to extract: {file_path} - {extracted.error}")
+                    return file_path, IndexedDocument(
                     doc_id=hashlib.md5(file_path.encode()).hexdigest()[:8],
                     file_path=file_path,
                     title=stem,
@@ -1271,6 +1351,18 @@ class UnifiedIndexService:
                 file_path=file_path,
                 title=extracted.title or stem,
             )
+
+            if not chunks:
+                # Extraction succeeded but text is empty/thin: scanned PDF.
+                ocr_doc = self._ocr_fallback(extracted, file_path, force=True)
+                if ocr_doc is not None:
+                    extracted = ocr_doc
+                    chunks = chunker.chunk_with_metadata(
+                        text=ocr_doc.text,
+                        doc_id=doc_id,
+                        file_path=file_path,
+                        title=extracted.title or stem,
+                    )
 
             if not chunks:
                 return file_path, IndexedDocument(

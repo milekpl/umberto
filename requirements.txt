@@ -24,6 +24,14 @@ beautifulsoup4>=4.12.0
 # DJVU: djvu-rs (pure-Rust decoder, binary wheels for Windows/macOS/Linux)
 djvu-rs>=0.46.0
 
+# === OCR Fallback (scanned PDFs / image-only DJVUs, CPU) ===
+# Pleias-OCR ONNX model (~1 GB) auto-downloads from HF Hub on first use;
+# place it manually via UMBERTO_OCR_MODEL_DIR or the HF cache to avoid
+# the download. Engine bundle: https://huggingface.co/PleIAs/Pleias-OCR
+onnxruntime>=1.16.0
+pypdfium2>=4.0.0
+opencv-python-headless>=4.5.0
+
 # === Embeddings (GPU-Accelerated) ===
 # For GPU builds install the CUDA wheel separately, e.g.:
 #   pip install torch --index-url https://download.pytorch.org/whl/cu121

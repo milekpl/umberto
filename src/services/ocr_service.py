@@ -1,0 +1,230 @@
+"""OCR fallback for scanned documents (PleIAs/Pleias-OCR, 28M-param ONNX).
+
+Scanned PDFs and DJVUs carry no text layer: the normal extractors fail with
+"No content extracted" / "no text layer" / "File too large" errors even
+though the document is perfectly readable for a human. This service renders
+pages (pdfium for PDF, djvu-rs for DJVU) and recognizes them with
+Pleias-OCR on CPU (~1-1.5 s/page measured on the Zotero collection).
+
+The model bundle (~137 MB ONNX) is resolved from ``UMBERTO_OCR_MODEL_DIR``,
+the Hugging Face cache, or downloaded on first use. Recognition keeps
+"furniture" (headers/footers): without it the engine silently drops
+title-page author/publisher blocks — measured on Grobler 2006 (see
+docs/ocr_integration notes); body-page cost is ~0-67 chars/page.
+
+Locale gotcha: the upstream engine reads its vocab JSONs with the locale
+default encoding and crashes on cp1250 Windows locales; ``_utf8_read_text``
+forces UTF-8 while the engine is constructed.
+"""
+
+from __future__ import annotations
+
+import glob
+import logging
+import os
+import sys
+from contextlib import contextmanager
+from itertools import islice
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Dict, Iterator, Optional
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+HF_MODEL_ID = "PleIAs/Pleias-OCR"
+
+#: Extraction errors that mean "the document has no text layer" (scanned).
+OCR_TRIGGER_SUBSTRINGS = ("no text layer", "ocr required", "no content extracted")
+
+#: Extensions the OCR path may render directly (bypasses the 100 MB
+#: extractor limit — pdfium/djvu-rs stream large scans fine).
+OCR_ONLY_EXTS = {".pdf", ".djvu", ".djv"}
+
+
+@dataclass
+class OcrResult:
+    """Outcome of an OCR run."""
+
+    text: str = ""
+    pages_ocr: int = 0
+    success: bool = False
+    error: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+class OcrService:
+    """Lazy OCR engine wrapper: resolve model, render pages, recognize."""
+
+    def __init__(
+        self,
+        dpi: int = 200,
+        max_pages: int = 600,
+        threads: int = 0,
+        model_dir: Optional[str] = None,
+        enabled: bool = True,
+    ) -> None:
+        self.dpi = dpi
+        self.max_pages = max_pages
+        self.threads = threads
+        self.model_dir = model_dir
+        self.enabled = enabled
+        self._engine = None
+
+    # ------------------------------------------------------------ trigger
+
+    @staticmethod
+    def is_ocr_candidate(error: Optional[str], ext: str = "") -> bool:
+        """True when an extraction failure means "no text layer".
+
+        Corrupt files (invalid header, bad xref, 0-byte stubs) are NOT
+        candidates — OCR cannot read what is not there.
+        """
+        if not error:
+            return False
+        e = error.lower()
+        if any(s in e for s in OCR_TRIGGER_SUBSTRINGS):
+            return True
+        if "file too large" in e:
+            return ext in OCR_ONLY_EXTS
+        return False
+
+    # -------------------------------------------------- model resolution
+
+    def _resolve_bundle(self) -> str:
+        """Locate the Pleias-OCR bundle (code + onnx/ dir)."""
+        candidates = []
+        if self.model_dir:
+            candidates.append(self.model_dir)
+        env = os.environ.get("UMBERTO_OCR_MODEL_DIR")
+        if env:
+            candidates.append(env)
+        cache_root = Path.home() / ".cache" / "huggingface" / "hub"
+        candidates += sorted(
+            (str(p) for p in cache_root.glob(f"models--{HF_MODEL_ID.replace('/', '--')}*/snapshots/*/pleias_ocr")),
+            key=lambda p: Path(p).stat().st_mtime,
+            reverse=True,
+        )
+        for cand in candidates:
+            p = Path(cand)
+            if p.name == "pleias_ocr":  # user pointed at the package dir itself
+                p = p.parent
+            if (p / "pleias_ocr").is_dir() or (p / "onnx").is_dir():
+                return str(p)
+        # Not cached: try to download (first use, network required).
+        from huggingface_hub import snapshot_download
+
+        logger.info("Pleias-OCR bundle not cached; downloading %s ...", HF_MODEL_ID)
+        snap = snapshot_download(
+            HF_MODEL_ID, allow_patterns=["pleias_ocr/*", "onnx/*"]
+        )
+        if (Path(snap) / "pleias_ocr").is_dir():
+            return snap
+        raise RuntimeError(f"Pleias-OCR bundle incomplete after download: {snap}")
+
+    def _load_engine(self):
+        if self._engine is not None:
+            return self._engine
+        bundle = self._resolve_bundle()
+        if bundle not in sys.path:
+            sys.path.insert(0, bundle)
+        from pleias_ocr import PleiasOCR
+
+        kwargs: Dict[str, Any] = {"device": "cpu"}
+        if self.threads > 0:
+            kwargs["threads"] = self.threads
+        with self._utf8_read_text():
+            self._engine = PleiasOCR(bundle, **kwargs)
+        logger.info("Pleias-OCR engine loaded from %s", bundle)
+        return self._engine
+
+    @staticmethod
+    @contextmanager
+    def _utf8_read_text():
+        """Force UTF-8 for Path.read_text during engine construction.
+
+        Upstream ``pleias_ocr.engine`` calls ``read_text()`` without an
+        encoding on its vocab JSONs; on cp1250 locales that raises
+        UnicodeDecodeError. Scoped patch, restored afterwards.
+        """
+        original = Path.read_text
+
+        def patched(self, *args, **kwargs):
+            # Inject UTF-8 only when the caller did not name an encoding;
+            # forward everything else untouched (signatures differ across
+            # Python versions — 3.11 has no `newline` param).
+            if len(args) < 1 and "encoding" not in kwargs:
+                args = ("utf-8",) + args
+            return original(self, *args, **kwargs)
+
+        Path.read_text = patched
+        try:
+            yield
+        finally:
+            Path.read_text = original
+
+    # --------------------------------------------------------- rendering
+
+    def _render_pdf_pages(self, path: str) -> Iterator[np.ndarray]:
+        """Yield grayscale page bitmaps (pdfium streams huge scans fine)."""
+        import pypdfium2 as pdfium
+
+        pdf = pdfium.PdfDocument(path)
+        try:
+            for i in range(min(len(pdf), self.max_pages)):
+                pil = pdf[i].render(scale=self.dpi / 72).to_pil()
+                yield np.array(pil.convert("L"))
+        finally:
+            pdf.close()
+
+    def _render_djvu_pages(self, path: str) -> Iterator[np.ndarray]:
+        import djvu_rs
+
+        doc = djvu_rs.Document.open(path)
+        for i in range(min(doc.page_count(), self.max_pages)):
+            pil = doc.page(i).render(self.dpi).to_pil()
+            yield np.array(pil.convert("L"))
+
+    # ------------------------------------------------------------ driver
+
+    def ocr_file(self, path: str) -> OcrResult:
+        """OCR a scanned PDF/DJVU; returns joined markdown page text."""
+        ext = Path(path).suffix.lower()
+        if ext not in OCR_ONLY_EXTS:
+            return OcrResult(error=f"unsupported format for OCR: {ext}")
+        try:
+            engine = self._load_engine()
+        except Exception as e:  # noqa: BLE001 - model missing/broken
+            logger.warning("OCR engine unavailable: %s", e)
+            return OcrResult(error=f"OCR engine unavailable: {e}")
+
+        try:
+            render = (
+                self._render_pdf_pages
+                if ext == ".pdf"
+                else self._render_djvu_pages
+            )
+            parts = []
+            for arr in islice(render(path), self.max_pages):
+                res = engine.predict_image(arr, page_id=f"p{len(parts)}", include_furniture=True)
+                md = (res or {}).get("markdown", "")
+                if md.strip():
+                    parts.append(md.strip())
+            text = "\n\n".join(parts)
+            if not text:
+                return OcrResult(error="OCR produced no text", metadata={"format": ext.lstrip(".")})
+            return OcrResult(
+                text=text,
+                pages_ocr=len(parts),
+                success=True,
+                metadata={
+                    "ocr": True,
+                    "ocr_pages": len(parts),
+                    "ocr_dpi": self.dpi,
+                    "format": ext.lstrip("."),
+                },
+            )
+        except Exception as e:  # noqa: BLE001 - render/recognize failure
+            logger.warning("OCR failed for %s: %s", path, e)
+            return OcrResult(error=f"OCR failed: {e}")

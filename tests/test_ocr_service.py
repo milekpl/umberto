@@ -1,0 +1,248 @@
+"""Tests for the OCR fallback service (Pleias-OCR on scanned PDFs/DJVUs).
+
+The engine itself (28M-param ONNX model) is NOT loaded in unit tests —
+``_load_engine`` is monkeypatched. One real-engine test runs only when the
+model bundle is present in the HF cache.
+"""
+
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.services.ocr_service import OcrResult, OcrService
+
+HF_BUNDLE_GLOB = str(
+    Path.home()
+    / ".cache/huggingface/hub/models--PleIAs--Pleias-OCR/snapshots/*/pleias_ocr"
+)
+REAL_DJVU = (
+    r"C:\Users\ADMIN\Zotero\storage\8HXHDNT3"
+    r"\Grobler - 2006 - Metodologia nauk.djvu"
+)
+
+
+class FakeEngine:
+    """Records calls; returns deterministic markdown."""
+
+    def __init__(self):
+        self.calls = []
+
+    def predict_image(self, img, page_id="page", include_furniture=False, **kw):
+        self.calls.append({"page_id": page_id, "furniture": include_furniture})
+        n = len(self.calls)
+        return {"markdown": f"text of page {n}", "json": {"elements": []}}
+
+
+def make_service(**kw):
+    return OcrService(**kw)
+
+
+# ---------------------------------------------------------------- trigger
+
+
+def test_candidate_djvu_no_text_layer():
+    err = "DJVU has no text layer (161 pages are images; OCR required)"
+    assert OcrService.is_ocr_candidate(err, ".djvu") is True
+
+
+def test_candidate_no_content_extracted():
+    assert OcrService.is_ocr_candidate("No content extracted", ".pdf") is True
+
+
+def test_candidate_too_large_only_for_image_formats():
+    err = "File too large: 162.0 MB exceeds the 100 MB limit"
+    assert OcrService.is_ocr_candidate(err, ".pdf") is True
+    assert OcrService.is_ocr_candidate(err, ".djvu") is True
+    assert OcrService.is_ocr_candidate(err, ".docx") is False
+
+
+def test_not_candidate_corrupt_or_stub():
+    assert (
+        OcrService.is_ocr_candidate(
+            "Failed to open PDF: Invalid PDF header: expected '%PDF-', "
+            "found 'File is empty (0 bytes)'",
+            ".pdf",
+        )
+        is False
+    )
+    assert (
+        OcrService.is_ocr_candidate("Failed to open PDF: Invalid cross-reference table", ".pdf")
+        is False
+    )
+
+
+def test_not_candidate_empty_error():
+    assert OcrService.is_ocr_candidate(None) is False
+    assert OcrService.is_ocr_candidate("") is False
+
+
+# ---------------------------------------------------------------- dispatch
+
+
+def test_ocr_file_pdf_dispatch_joins_pages_and_caps():
+    svc = make_service(dpi=150, max_pages=3)
+    engine = FakeEngine()
+    pages = [np.zeros((8, 8), dtype=np.uint8) for _ in range(5)]
+    with patch.object(svc, "_load_engine", return_value=engine), patch.object(
+        svc, "_render_pdf_pages", return_value=iter(pages)
+    ):
+        res = svc.ocr_file(r"C:\x\book.pdf")
+    assert res.success is True
+    assert res.text == "text of page 1\n\ntext of page 2\n\ntext of page 3"
+    assert res.pages_ocr == 3
+    assert res.metadata["ocr"] is True
+    assert res.metadata["ocr_pages"] == 3
+    # furniture must be ON (title-page author/publisher live in header blocks)
+    assert all(c["furniture"] is True for c in engine.calls)
+
+
+def test_ocr_file_djvu_dispatch():
+    svc = make_service()
+    engine = FakeEngine()
+    pages = [np.zeros((8, 8), dtype=np.uint8)]
+    with patch.object(svc, "_load_engine", return_value=engine), patch.object(
+        svc, "_render_djvu_pages", return_value=iter(pages)
+    ):
+        res = svc.ocr_file(r"C:\x\scan.djvu")
+    assert res.success is True
+    assert res.metadata["format"] == "djvu"
+
+
+def test_ocr_file_rejects_other_formats():
+    svc = make_service()
+    res = svc.ocr_file(r"C:\x\book.docx")
+    assert res.success is False
+    assert "unsupported" in (res.error or "").lower()
+
+
+def test_ocr_file_engine_unavailable():
+    svc = make_service()
+    with patch.object(svc, "_load_engine", side_effect=RuntimeError("no model")):
+        res = svc.ocr_file(r"C:\x\scan.pdf")
+    assert res.success is False
+    assert "unavailable" in (res.error or "").lower()
+
+
+def test_ocr_file_render_failure_is_captured():
+    svc = make_service()
+    engine = FakeEngine()
+
+    def boom(_path):
+        raise OSError("corrupt file")
+
+    with patch.object(svc, "_load_engine", return_value=engine), patch.object(
+        svc, "_render_pdf_pages", side_effect=boom
+    ):
+        res = svc.ocr_file(r"C:\x\scan.pdf")
+    assert res.success is False
+    assert "corrupt file" in (res.error or "")
+
+
+# ---------------------------------------------------------------- renderers
+
+
+def test_render_pdf_pages_uses_pdfium_grayscale():
+    svc = make_service(dpi=72)
+
+    class FakeBitmap:
+        def to_pil(self):
+            from PIL import Image
+
+            return Image.new("RGB", (10, 20), "white")
+
+    class FakePage:
+        def render(self, scale):
+            assert scale == 1.0
+            return FakeBitmap()
+
+    class FakePdf:
+        def __init__(self, path):
+            self.n = 2
+
+        def __len__(self):
+            return self.n
+
+        def __getitem__(self, i):
+            return FakePage()
+
+        def close(self):
+            pass
+
+    with patch("pypdfium2.PdfDocument", FakePdf):
+        arrs = list(svc._render_pdf_pages(r"C:\x\scan.pdf"))
+    assert len(arrs) == 2
+    assert arrs[0].shape == (20, 10)  # grayscale (H, W)
+    assert arrs[0].dtype == np.uint8
+
+
+def test_render_djvu_pages_uses_djvu_rs():
+    import djvu_rs
+
+    svc = make_service(dpi=100)
+
+    class FakePixmap:
+        def to_pil(self):
+            from PIL import Image
+
+            return Image.new("L", (30, 40))
+
+    class FakePage:
+        def render(self, dpi):
+            assert dpi == 100
+            return FakePixmap()
+
+    class FakeDoc:
+        def page_count(self):
+            return 1
+
+        def page(self, i):
+            return FakePage()
+
+    with patch.object(djvu_rs.Document, "open", return_value=FakeDoc()):
+        arrs = list(svc._render_djvu_pages(r"C:\x\scan.djvu"))
+    assert len(arrs) == 1
+    assert arrs[0].shape == (40, 30)
+
+
+# ---------------------------------------------------------------- real engine
+
+
+@pytest.mark.skipif(not Path(REAL_DJVU).exists(), reason="sample DJVU not present")
+def test_real_djvu_title_page_furniture():
+    """End-to-end on a real scanned page, in a SUBPROCESS.
+
+    onnxruntime crashes the host process (access violation) when loaded
+    under pytest on this box; it works fine standalone. The subprocess
+    keeps the native crash isolated and the suite green.
+    """
+    import glob
+    import subprocess
+
+    bundles = sorted(glob.glob(HF_BUNDLE_GLOB))
+    if not bundles:
+        pytest.skip("Pleias-OCR bundle not downloaded")
+    bundle_root = bundles[0].replace("\\", "/").rsplit("/pleias_ocr", 1)[0]
+    script = (
+        "import sys; sys.path.insert(0, {repo!r});\n"
+        "from src.services.ocr_service import OcrService;\n"
+        "svc = OcrService(model_dir={bundle!r}, max_pages=1);\n"
+        "res = svc.ocr_file({path!r});\n"
+        "print('OK' if res.success else 'FAIL:' + str(res.error));\n"
+        "print(res.text[:400])\n"
+    ).format(repo=str(REPO_ROOT), bundle=bundle_root, path=REAL_DJVU)
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True, text=True, timeout=600, cwd=str(REPO_ROOT),
+    )
+    out = proc.stdout
+    assert proc.returncode == 0, f"subprocess crashed: {proc.stderr[-800:]}"
+    assert out.startswith("OK"), out
+    assert "GROBLER" in out.upper()  # author line = header furniture
+    assert "AUREUS" in out.upper()  # publisher line = footer furniture
