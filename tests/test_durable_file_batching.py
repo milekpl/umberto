@@ -113,6 +113,85 @@ class TestDurableFileBatching:
         assert result.successful_files == 1
         assert result.failed_files == 1
 
+    def test_progress_fires_during_batched_pass(self, tmp_path):
+        """The progress bar must advance DURING a batched pass, not only
+        after it finishes.
+
+        User report (2026-12): with indexing_file_batch=50 the Streamlit
+        progress bar looked frozen for minutes, then jumped — the durable
+        loop called _index_documents_batched without forwarding any
+        progress callback, so nothing was reported until the whole group
+        (extraction + embedding + upsert + Tantivy commit) completed.
+        """
+        svc = _service(tmp_path, batch_size=2)
+        seen = []
+        during_batch = []
+        state = {"inside": False}
+
+        def fake_batched(file_paths, progress_callback=None):
+            assert progress_callback is not None, (
+                "durable loop must forward a progress callback into the "
+                "batched pass so the UI advances during long groups"
+            )
+            state["inside"] = True
+            try:
+                # simulate per-file extraction progress within the group
+                for completed in range(1, len(file_paths) + 1):
+                    progress_callback(completed, len(file_paths))
+            finally:
+                state["inside"] = False
+            return [_doc_result(fp) for fp in file_paths]
+
+        def durable_cb(p, t, cur=None):
+            seen.append((p, t))
+            if state["inside"]:
+                during_batch.append(p)
+
+        svc._index_documents_batched = fake_batched
+        svc.index_documents_durable(
+            ["a.txt", "b.txt", "c.txt", "d.txt"],
+            checkpoint_config=_cp_config(tmp_path),
+            input_dir=str(tmp_path / "papers"),
+            progress_callback=durable_cb,
+        )
+
+        # Groups are [a,b] and [c,d]; intra-group 1,2 must surface as
+        # GLOBAL 1,2 and 3,4 while the batched call is still running.
+        assert during_batch == [1, 2, 3, 4]
+        vals = [p for p, _ in seen]
+        assert vals == sorted(vals), "progress must never regress"
+        assert max(vals) == 4, "full run must be reported"
+        assert all(t == 4 for _, t in seen), "total must stay consistent"
+
+    def test_progress_rewinds_on_batch_failure_fallback(self, tmp_path):
+        """If a batched pass fails AFTER reporting intra-group progress,
+        the per-file fallback must re-emit the group's progress (guard
+        rewinds to the group start) so the bar keeps moving during slow
+        per-file reprocessing instead of freezing at the group end."""
+        svc = _service(tmp_path, batch_size=2)
+        seen = []
+
+        def fake_batched(file_paths, progress_callback=None):
+            # extraction of the whole group succeeds, then embedding fails
+            for completed in range(1, len(file_paths) + 1):
+                progress_callback(completed, len(file_paths))
+            raise RuntimeError("embedding failed")
+
+        svc._index_documents_batched = fake_batched
+        svc.index_documents_durable(
+            ["a.txt", "b.txt", "c.txt", "d.txt"],
+            checkpoint_config=_cp_config(tmp_path),
+            input_dir=str(tmp_path / "papers"),
+            progress_callback=lambda p, t, cur=None: seen.append(p),
+        )
+
+        # Batch 1 (a,b): adapter emits 1, 2, then fails -> guard rewinds
+        # to 0 -> per-file fallback re-emits 1, 2.  Batch 2 (c,d): emits
+        # 3, 4, fails -> rewind to 2 -> per-file emits 3, 4.  The bar may
+        # step back once per failed batch (honest: the fallback redoes the
+        # group) but never freezes at a group end.
+        assert seen == [1, 2, 1, 2, 3, 4, 3, 4]
+
     def test_batch_size_one_is_per_file(self, tmp_path):
         svc = _service(tmp_path, batch_size=1)
         per_file = []

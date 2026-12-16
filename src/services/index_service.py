@@ -2496,6 +2496,20 @@ class UnifiedIndexService:
         # partial failure is idempotent. Checkpoint granularity stays
         # per-file.
         file_batch = max(1, int(getattr(self.config, "indexing_file_batch", 10) or 10))
+
+        # Monotonic progress reporting. The batched pass reports
+        # intra-group progress (mapped to global indices) while extraction
+        # runs, and the per-file recording loop below re-reports the same
+        # files afterwards; the guard makes each value fire exactly once
+        # and keeps the UI bar from moving backwards on the happy path.
+        _last_reported = [start_index]
+
+        def _report_progress(processed: int, current_file=None) -> None:
+            if progress_callback is None or processed <= _last_reported[0]:
+                return
+            _last_reported[0] = processed
+            progress_callback(processed, len(files_to_index), current_file)
+
         group_start = start_index
         while group_start < len(files_to_index):
             group = files_to_index[group_start:group_start + file_batch]
@@ -2503,14 +2517,32 @@ class UnifiedIndexService:
             batch_results = None
             if file_batch > 1:
                 try:
+                    # Forward intra-group progress mapped to global indices
+                    # so the progress bar advances DURING long groups
+                    # (extraction of a 50-file batch takes minutes) instead
+                    # of jumping only at the group's end.
+                    def _batch_progress(
+                        completed: int, _grp_total: int, _gs: int = group_start
+                    ) -> None:
+                        _report_progress(_gs + completed)
+
                     batch_results = {
-                        r.file_path: r for r in self._index_documents_batched(group)
+                        r.file_path: r
+                        for r in self._index_documents_batched(
+                            group, progress_callback=_batch_progress
+                        )
                     }
                 except Exception as e:
                     logger.warning(
                         f"Batched indexing failed for a group of {len(group)} "
                         f"files; falling back to per-file processing: {e}"
                     )
+                    # The batched pass may have reported intra-group
+                    # progress before failing; rewind the guard to the
+                    # group start so the per-file fallback can re-emit
+                    # this group's progress instead of the bar freezing
+                    # at the group end during slow per-file reprocessing.
+                    _last_reported[0] = min(_last_reported[0], group_start)
 
             for i in range(group_start, group_start + len(group)):
                 file_path = files_to_index[i]
@@ -2599,9 +2631,10 @@ class UnifiedIndexService:
                 # save I/O otherwise); totals stay in checkpoint.stats.
                 checkpoint.prune_detail_lists()
 
-                # Progress callback
-                if progress_callback:
-                    progress_callback(i + 1, len(files_to_index), file_path)
+                # Progress callback (monotonic — the batched pass may have
+                # already reported this file; on batch failure the guard
+                # was rewound so the fallback re-emits this group).
+                _report_progress(i + 1, file_path)
 
                 # Checkpoint triggers (either docs OR time)
                 should_checkpoint = False
