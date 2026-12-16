@@ -76,16 +76,83 @@ class TestFuseResults:
         return svc
 
     def test_semantic_only(self):
-        """Only semantic results — all scores normalised to semantic."""
+        """Only semantic results — scores min-max normalised across the
+        fetched window (WP13.5: stretched band, window tail -> 0)."""
         svc = self._service()
         sem = [make_qdrant_result("chunk_0", 0.9), make_qdrant_result("chunk_1", 0.5)]
         fused = svc._fuse_results(sem, [], 10)
         assert len(fused) == 2
         assert fused[0].chunk_id == "chunk_0"
-        assert fused[0].semantic_score == pytest.approx(1.0)  # 0.9 / 0.9
-        assert fused[1].semantic_score == pytest.approx(0.5 / 0.9)
+        assert fused[0].semantic_score == pytest.approx(1.0)  # (0.9-0.5)/(0.9-0.5)
+        assert fused[1].semantic_score == pytest.approx(0.0)  # window floor
         assert fused[0].final_score == pytest.approx(1.0 * 0.7)
-        assert fused[1].final_score == pytest.approx((0.5 / 0.9) * 0.7)
+        assert fused[1].final_score == pytest.approx(0.0)
+
+    def test_semantic_minmax_stretches_compressed_band(self):
+        """WP13.5: a realistic compressed MiniLM window (cos 0.60 -> 0.51
+        across 40 results) must be stretched: top -> 1.0, tail -> 0.0,
+        middle spread out — NOT the old score/max which kept the tail at
+        ~0.84 and buried every keyword match."""
+        svc = self._service()
+        top10 = [0.6046, 0.5986, 0.5865, 0.5666, 0.5594,
+                 0.5580, 0.5509, 0.5364, 0.5334, 0.5334]
+        rest = [0.5334 - (i + 1) * (0.5334 - 0.5054) / 30 for i in range(30)]
+        sem = [make_qdrant_result(f"c{i}", s) for i, s in enumerate(top10 + rest)]
+        fused = svc._fuse_results(sem, [], 40)
+        by_chunk = {r.chunk_id: r for r in fused}
+        assert by_chunk["c0"].semantic_score == pytest.approx(1.0)
+        assert by_chunk["c39"].semantic_score == pytest.approx(0.0)
+        # rank 10 (cos 0.5334): (0.5334-0.5054)/(0.6046-0.5054) ~ 0.28
+        assert by_chunk["c9"].semantic_score == pytest.approx(0.282, abs=0.01)
+
+    def test_keyword_hit_beats_compressed_semantic_tail(self):
+        """WP13.5 regression for the user-reported 'semantic match seems
+        entirely mismatched': with max-normalisation the semantic tail
+        (junk at ~0.84 normalised -> final ~0.59) buried EVERY keyword-only
+        match (max final = keyword_weight = 0.3), so hybrid silently
+        returned semantic-only results. The exact-term hit must surface
+        into the top 10."""
+        svc = self._service()
+        top10 = [0.6046, 0.5986, 0.5865, 0.5666, 0.5594,
+                 0.5580, 0.5509, 0.5364, 0.5334, 0.5334]
+        rest = [0.5334 - (i + 1) * (0.5334 - 0.5054) / 30 for i in range(30)]
+        sem = [make_qdrant_result(f"c{i}", s) for i, s in enumerate(top10 + rest)]
+        # The user's query: an exact-term document (Clark & Toribio 1994,
+        # BM25 32.64 = window max) with no semantic overlap.
+        kw = [make_tantivy_result("ct94", 32.64)]
+        fused = svc._fuse_results(sem, kw, 40)
+        ranks = {r.chunk_id: r.rank for r in fused}
+        assert "ct94" in ranks, "keyword-only hit must survive fusion"
+        assert ranks["ct94"] <= 10, (
+            f"exact-term hit buried at rank {ranks['ct94']} by semantic tail"
+        )
+
+    def test_single_semantic_result_falls_back_to_max_norm(self):
+        """Degenerate window (one result): no spread -> legacy max-norm
+        keeps the best match at 1.0 instead of zeroing it."""
+        svc = self._service()
+        sem = [make_qdrant_result("chunk_0", 0.8)]
+        fused = svc._fuse_results(sem, [], 10)
+        assert fused[0].semantic_score == pytest.approx(1.0)
+
+    def test_equal_semantic_scores_fall_back_to_max_norm(self):
+        """All-equal scores: no discrimination possible -> legacy
+        max-norm gives 1.0, not 0.0."""
+        svc = self._service()
+        sem = [make_qdrant_result("c1", 0.7), make_qdrant_result("c2", 0.7)]
+        fused = svc._fuse_results(sem, [], 10)
+        assert all(r.semantic_score == pytest.approx(1.0) for r in fused)
+
+    def test_tiny_span_capped_by_floor(self):
+        """Span below the noise floor is not amplified to full range —
+        a compressed-but-nonzero window maps to a proportionally small
+        top score (0.005/0.05 = 0.1)."""
+        svc = self._service()
+        sem = [make_qdrant_result("c1", 0.600), make_qdrant_result("c2", 0.595)]
+        fused = svc._fuse_results(sem, [], 10)
+        by_chunk = {r.chunk_id: r for r in fused}
+        assert by_chunk["c1"].semantic_score == pytest.approx(0.1)
+        assert by_chunk["c2"].semantic_score == pytest.approx(0.0)
 
     def test_keyword_only(self):
         """Only keyword results — all scores normalised to keyword."""
@@ -379,7 +446,8 @@ class TestCliFilterParsing:
 
     def test_keyword_only_with_filter(self):
         """Keyword-only path builds combined query string from filter
-        (safe builder: phrases quoted, values escaped — see R7)."""
+        (safe builder: query tokenized to OR-joined quoted terms, values
+        escaped — see R7 / WP13)."""
         from src.cli.search_commands import cmd_search
         import argparse
         args = argparse.Namespace(
@@ -395,11 +463,13 @@ class TestCliFilterParsing:
             with patch("src.cli.search_commands._output_json"):
                 cmd_search(args)
                 qs = instance.tantivy.search.call_args[1]["query_str"]
-                assert '"deep learning"' in qs
+                assert '"deep" OR "learning"' in qs
                 assert 'journal_abbrev:"sensors"' in qs
 
     def test_keyword_only_no_filter(self):
-        """Keyword-only without filter passes the query as a single quoted phrase."""
+        """Keyword-only without filter passes the query as OR-joined
+        quoted terms (WP13: not one phrase — multi-word phrases almost
+        never occur verbatim in documents)."""
         from src.cli.search_commands import cmd_search
         import argparse
         args = argparse.Namespace(
@@ -414,7 +484,7 @@ class TestCliFilterParsing:
             with patch("src.cli.search_commands._output_json"):
                 cmd_search(args)
                 qs = instance.tantivy.search.call_args[1]["query_str"]
-                assert qs == '"deep learning"'
+                assert qs == '"deep" OR "learning"'
 
 
 # ── _output_json UTF-8 encoding ─────────────────────────────────────

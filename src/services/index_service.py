@@ -69,6 +69,13 @@ INDEX_METADATA_BACKUP_KEEP = 5
 _MODEL_CACHE: Dict[Tuple[str, str], Any] = {}
 _MODEL_CACHE_LOCK = threading.Lock()
 
+# WP13: hybrid-fusion semantic-score calibration (see _fuse_results).
+# Spans below _MIN_SEMANTIC_SPAN are treated as noise and not stretched to
+# the full range; spans below _SEMANTIC_SPAN_EPS (or degenerate all-zero
+# windows) fall back to legacy max-normalisation.
+_MIN_SEMANTIC_SPAN = 0.05
+_SEMANTIC_SPAN_EPS = 1e-9
+
 # Embedding dimensions for well-known models.
 # Used to initialise the Qdrant collection with the right vector size before the
 # model itself is loaded (which is lazy / expensive).
@@ -1643,8 +1650,34 @@ class UnifiedIndexService:
         from collections import defaultdict
 
         # Normalize scores
-        max_semantic = max((r.score for r in semantic), default=1)
         max_keyword = max((r.score for r in keyword), default=1)
+
+        # WP13: semantic scores are min-max normalised across the fetched
+        # window, NOT divided by the max. Embedding cosines are compressed
+        # into a narrow band (MiniLM top-40 spans ~0.51-0.60); with max
+        # normalisation rank-40 junk still shows ~0.84 relevance and
+        # 0.7*0.84 = 0.59 buries every keyword-only match (max final =
+        # keyword_weight) below hundreds of semantically weak results —
+        # hybrid silently degraded to semantic-only. Min-max stretching:
+        # window tail -> 0, top -> 1. Spans below _MIN_SEMANTIC_SPAN are
+        # noise and not amplified; degenerate windows (all-equal, all-zero,
+        # single result) fall back to legacy max-normalisation so the best
+        # match is never zeroed.
+        sem_scores = [r.score for r in semantic]
+        if sem_scores:
+            _lo = min(sem_scores)
+            _hi = max(sem_scores)
+        else:
+            _lo = _hi = 0.0
+        _span = _hi - _lo
+        if _hi > 0 and _span >= _SEMANTIC_SPAN_EPS:
+            _denom = max(_span, _MIN_SEMANTIC_SPAN)
+
+            def _norm_semantic(score: float) -> float:
+                return max(0.0, (score - _lo) / _denom)
+        else:
+            def _norm_semantic(score: float) -> float:
+                return score / _hi if _hi > 0 else 0.0
 
         # Map by chunk_id
         results_map = {}
@@ -1671,7 +1704,7 @@ class UnifiedIndexService:
                 file_path=r.payload.get("file_path", ""),
                 title=r.payload.get("title", ""),
                 text=r.payload.get("text", ""),
-                semantic_score=r.score / max_semantic if max_semantic > 0 else 0,
+                semantic_score=_norm_semantic(r.score),
                 keyword_score=0,
                 final_score=0,
                 rank=0,
