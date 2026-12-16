@@ -16,6 +16,7 @@ Metadata:
 """
 
 import os
+import re
 import threading
 import uuid
 import hashlib
@@ -23,7 +24,7 @@ import time
 import json
 import traceback
 from pathlib import Path
-from typing import List, Dict, Optional, Any, Tuple
+from typing import List, Dict, Optional, Any, Tuple, Sequence
 from dataclasses import dataclass, field
 from concurrent.futures import ThreadPoolExecutor
 import logging
@@ -84,9 +85,35 @@ _KNOWN_EMBEDDING_DIMS: Dict[str, int] = {
     "sentence-transformers/all-MiniLM-L6-v2": 384,
     "BAAI/bge-small-en-v1.5": 384,
     "BAAI/bge-m3": 1024,
+    "intfloat/multilingual-e5-small": 384,
     "intfloat/multilingual-e5-large": 1024,
     "jinaai/jina-embeddings-v3": 1024,
 }
+
+
+def _is_e5_family(model_id: str) -> bool:
+    """True for E5-family models, which require role-specific input prefixes.
+
+    Token-exact match on "e5" (split on non-alphanumerics) so e.g.
+    "BAAI/bge-small-en-v1.5" (token "en") is NOT matched.
+    """
+    return "e5" in re.split(r"[^a-zA-Z0-9]+", (model_id or "").lower())
+
+
+def shape_texts_for_model(model_id: str, texts: Sequence[str], role: str) -> List[str]:
+    """Apply the model family's input contract to ``texts``.
+
+    role: "query" (search side) or "passage" (indexing side).
+    E5 family: "query: "/"passage: " prefixes (official contract, validated
+    by the 2026-12 bake-off — docs/embedding_bakeoff_report.md). Every other
+    supported model takes raw text. Always returns a new list.
+    """
+    if not texts:
+        return []
+    if _is_e5_family(model_id):
+        prefix = "query: " if role == "query" else "passage: "
+        return [f"{prefix}{t}" for t in texts]
+    return list(texts)
 
 
 @dataclass
@@ -108,9 +135,11 @@ class IndexConfig:
     qdrant_quantize: bool = False
 
     # Embedding
-    # Use paraphrase-multilingual-MiniLM-L12-v2 (384d, fast on CPU, Polish support)
-    # For GPU users who want best quality, use: intfloat/multilingual-e5-large
-    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    # intfloat/multilingual-e5-small (384d, multilingual). The E5 input
+    # contract ("query: "/"passage: " prefixes) is applied automatically by
+    # shape_texts_for_model. Bake-off 2026-12: MRR 0.825 vs 0.188 for the
+    # previous MiniLM default (docs/embedding_bakeoff_report.md).
+    embedding_model: str = "intfloat/multilingual-e5-small"
     embedding_device: str = "auto"  # "cuda", "cpu", "auto"
     # Smaller batch size for memory-limited systems (dad's integrated Intel)
     embedding_batch_size: int = 0  # 0 = auto-compute from GPU memory
@@ -922,8 +951,12 @@ class UnifiedIndexService:
             "embedding_dim": getattr(self, 'embedding_dim', None),
         }
 
-    def _generate_embedding(self, texts: List[str]) -> List[List[float]]:
+    def _generate_embedding(self, texts: List[str], role: str = "passage") -> List[List[float]]:
         """Generate embeddings for texts.
+
+        role: "passage" for indexed chunks (default) or "query" for search-side
+        text — E5-family models require the matching input prefix (see
+        shape_texts_for_model); other model families are unaffected.
 
         Uses a CUDA OOM retry loop: if the batch causes an out-of-memory error
         (which can escalate to native heap corruption on Windows), the batch size
@@ -937,6 +970,7 @@ class UnifiedIndexService:
 
         import numpy as np
 
+        texts = shape_texts_for_model(self.config.embedding_model, texts, role)
         batch_size = self.config.embedding_batch_size
         all_embeddings = []
 
@@ -1545,7 +1579,7 @@ class UnifiedIndexService:
         # 1. Generate query embedding (not needed for pure keyword search)
         query_embedding = None
         if mode in ("hybrid", "semantic"):
-            query_embedding = self._generate_embedding([query])[0].tolist()
+            query_embedding = self._generate_embedding([query], role="query")[0].tolist()
 
         # 2. Semantic search (Qdrant) — server-side per-document grouping:
         #    each document contributes at most ONE hit (its best chunk), so

@@ -45,7 +45,7 @@ def _service(qdrant_hits=None, tantivy_hits=None):
     # Replace the plain-function embedding stub with a MagicMock so calls
     # can be asserted (search() calls _generate_embedding([q])[0].tolist()).
     svc._generate_embedding = MagicMock(
-        side_effect=lambda texts: [SimpleNamespace(tolist=lambda: [0.0] * 8) for _ in texts]
+        side_effect=lambda texts, role="passage": [SimpleNamespace(tolist=lambda: [0.0] * 8) for _ in texts]
     )
     if qdrant_hits is not None:
         svc.qdrant.search.return_value = qdrant_hits

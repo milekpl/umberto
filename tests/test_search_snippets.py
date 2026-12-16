@@ -50,7 +50,7 @@ def _service(tmp_path, qdrant_hits, tantivy_hits=None):
 
     rng = np.random.default_rng(7)
 
-    def _embed(texts):
+    def _embed(texts, role="passage"):
         return [
             types.SimpleNamespace(tolist=lambda: [0.0] * 8) for _ in texts
         ]

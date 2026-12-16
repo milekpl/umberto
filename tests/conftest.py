@@ -60,7 +60,7 @@ def make_fake_index_service(**overrides):
     svc.qdrant = MagicMock(name="qdrant")
     svc.tantivy = MagicMock(name="tantivy")
     rng = np.random.default_rng(42)
-    svc._generate_embedding = lambda texts: rng.random((len(texts), 384))
+    svc._generate_embedding = lambda texts, role="passage": rng.random((len(texts), 384))
     svc._ensure_embedding_loaded = lambda: None
     svc._embedding_initialized = True
     for key, value in overrides.items():

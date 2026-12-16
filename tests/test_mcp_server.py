@@ -88,7 +88,7 @@ def _index_files(collection: str, file_paths: list[str], tantivy_dir=None) -> No
 
     svc = UnifiedIndexService(config)
     # Mock embeddings for speed — 384d for the default model
-    svc._generate_embedding = lambda texts: np.random.default_rng(42).random((len(texts), 384))
+    svc._generate_embedding = lambda texts, role="passage": np.random.default_rng(42).random((len(texts), 384))
     svc._ensure_embedding_loaded = lambda: None
 
     for fp in file_paths:
