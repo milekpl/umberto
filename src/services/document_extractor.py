@@ -9,15 +9,13 @@ Supported formats:
 - DOCX: python-docx
 - EPUB: ebooklib
 - ODT: odfpy
-- DJVU: djvu (via ddjvu)
+- DJVU: djvu-rs (pure-Rust decoder, cross-platform binary wheels)
 - TXT: built-in
 - MD: built-in
 """
 
 import os
 import re
-import shutil
-import subprocess
 import json
 import tempfile
 from pathlib import Path
@@ -373,89 +371,76 @@ class ODTExtractor(BaseExtractor):
 
 
 class DjvuExtractor(BaseExtractor):
-    """Extract text from DJVU files using ddjvu."""
+    """Extract text from DJVU files using djvu-rs (pure-Rust decoder).
+
+    djvu-rs ships binary wheels for Windows/macOS/Linux — no external
+    tools (ddjvu/djvulibre) required. Files without a text layer (pure
+    scans) fail with a clear "OCR required" error so callers can route
+    them to an OCR pipeline instead of treating them as corrupt.
+    """
 
     @property
     def supported_extensions(self):
         return [".djvu", ".djv"]
 
-    def __init__(self):
-        self._ddjvu_available = self._check_ddjvu()
-
-    def _check_ddjvu(self) -> bool:
-        """Check if ddjvu is available."""
-        return shutil.which("ddjvu") is not None
-
     def extract(self, file_path: str) -> ExtractedDocument:
         """Extract text from DJVU file."""
-        import shutil
-
-        if not self._ddjvu_available:
-            # Try alternative: use djvu library
-            return self._extract_with_djvu_lib(file_path)
-
+        title = Path(file_path).stem
         try:
-            import subprocess
-
-            # Use ddjvu to convert DJVU to text
-            result = subprocess.run(
-                ["ddjvu", "-format=txt", "-page=all", file_path, "-"],
-                capture_output=True,
-                text=True,
-                timeout=60,
+            import djvu_rs
+        except ImportError:
+            return ExtractedDocument(
+                file_path=file_path,
+                title=title,
+                text="",
+                metadata={"format": "djvu"},
+                success=False,
+                error="djvu-rs not installed. Install: pip install djvu-rs",
             )
 
-            if result.returncode == 0:
-                return ExtractedDocument(
-                    file_path=file_path,
-                    title=Path(file_path).stem,
-                    text=result.stdout,
-                    metadata={"format": "djvu"},
-                    success=True,
-                )
-            else:
-                return ExtractedDocument(
-                    file_path=file_path,
-                    title=Path(file_path).stem,
-                    text="",
-                    metadata={"format": "djvu"},
-                    success=False,
-                    error=f"ddjvu failed: {result.stderr}",
-                )
+        try:
+            doc = djvu_rs.Document.open(file_path)
+            page_count = doc.page_count()
+            parts = []
+            for i in range(page_count):
+                page_text = doc.page(i).text()
+                if page_text and page_text.strip():
+                    parts.append(page_text)
+            text = "\n\n".join(parts)
         except Exception as e:
             return ExtractedDocument(
                 file_path=file_path,
-                title=Path(file_path).stem,
+                title=title,
                 text="",
                 metadata={"format": "djvu"},
                 success=False,
                 error=str(e),
             )
 
-    def _extract_with_djvu_lib(self, file_path: str) -> ExtractedDocument:
-        """Try extracting with Python djvu library."""
-        try:
-            import djvu
+        if not text.strip():
+            return ExtractedDocument(
+                file_path=file_path,
+                title=title,
+                text="",
+                metadata={"format": "djvu", "pages": page_count},
+                success=False,
+                error=(
+                    f"DJVU has no text layer ({page_count} pages are images; "
+                    "OCR required)"
+                ),
+            )
 
-            # This is a placeholder - actual djvu library usage
-            # would require more complex setup
-            return ExtractedDocument(
-                file_path=file_path,
-                title=Path(file_path).stem,
-                text="",
-                metadata={"format": "djvu"},
-                success=False,
-                error="djvu library not configured. Install ddjvu: apt-get install djvulibre-bin",
-            )
-        except ImportError:
-            return ExtractedDocument(
-                file_path=file_path,
-                title=Path(file_path).stem,
-                text="",
-                metadata={"format": "djvu"},
-                success=False,
-                error="No DJVU extractor available. Install: apt-get install djvulibre-bin",
-            )
+        return ExtractedDocument(
+            file_path=file_path,
+            title=title,
+            text=text,
+            metadata={
+                "format": "djvu",
+                "pages": page_count,
+                "char_count": len(text),
+            },
+            success=True,
+        )
 
 
 class HTMLExtractor(BaseExtractor):
