@@ -3,9 +3,16 @@
 Replaces f-string interpolation of raw user input / filter values into
 Tantivy query strings. Rules:
 
-- The free-text query is emitted as ONE escaped double-quoted phrase, so
-  user input can never be interpreted as query syntax (``"``, ``AND``,
-  ``field:value``, ...).
+- The free-text query is tokenized into ``\\w+`` terms; each term is
+  escaped and double-quoted, and the terms are OR-joined (WP13). User
+  input can never be interpreted as query syntax: quotes, backslashes and
+  punctuation are dropped by tokenization, ``AND``/``field:value`` become
+  inert literal terms, and a quoted ``"term"`` is always an exact
+  single-token match. OR (not phrase) because multi-word natural-language
+  queries almost never occur verbatim in documents; BM25 ranks results by
+  term coverage and importance instead.
+- Very long queries (e.g. pasted paragraphs) are capped at
+  ``_MAX_QUERY_TOKENS`` terms.
 - Filter field names must be exact schema field names (whitelist); this
   stops field-name injection.
 - Filter values are escaped and double-quoted; ``publication_year`` is the
@@ -31,6 +38,12 @@ ALLOWED_FIELDS = frozenset({
 _INT_FIELDS = frozenset({"publication_year"})
 
 _FIELD_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+# WP13: free-text queries are tokenized on \w+ runs (Unicode-aware) and
+# OR-joined. The cap bounds pathological input (pasted paragraphs) for
+# both query parse time and result-set noise.
+_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
+_MAX_QUERY_TOKENS = 128
 
 
 class QueryBuildError(ValueError):
@@ -100,24 +113,39 @@ def _field_filter(field: str, values: Union[Any, List[Any]]) -> str:
     return _value_clause(field, values)
 
 
+def _query_clause(query: str) -> Optional[str]:
+    """WP13: free text -> OR-joined escaped terms, or None if no tokens.
+
+    Each ``\\w+`` token is individually escaped and double-quoted, so
+    query syntax can never be injected (see module docstring).
+    """
+    tokens = _TOKEN_RE.findall(query or "")
+    if not tokens:
+        return None
+    tokens = tokens[:_MAX_QUERY_TOKENS]
+    return " OR ".join(f'"{_escape(t)}"' for t in tokens)
+
+
 def build_tantivy_query(
     query: str,
     filters: Optional[Dict[str, Union[Any, List[Any]]]] = None,
 ) -> str:
     """Build a safe Tantivy query string from user text + filters.
 
-    ``query`` is treated as an opaque phrase (no syntax interpretation).
+    ``query`` is tokenized into ``\\w+`` terms, each escaped and
+    double-quoted, OR-joined (WP13; capped at ``_MAX_QUERY_TOKENS``).
     ``filters`` maps schema field names to a value or a list of values
     (OR within a field, AND across fields).
 
     Raises:
-        QueryBuildError: empty input, unknown fields, bad values.
+        QueryBuildError: no tokens and no filters, unknown fields, bad
+        values.
     """
     parts: List[str] = []
 
-    query = (query or "").strip()
-    if query:
-        parts.append(f'"{_escape(query)}"')
+    clause = _query_clause(query)
+    if clause:
+        parts.append(clause)
 
     for field in sorted(filters or {}):
         parts.append(_field_filter(field, (filters or {})[field]))
