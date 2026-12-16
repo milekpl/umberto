@@ -22,6 +22,7 @@ to --cache-path, default data/bakeoff_corpus.json).
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import gc
 import json
 import random
@@ -463,6 +464,8 @@ def main() -> int:
     ap.add_argument("--cache-path", default=str(REPO_ROOT / "data" / "bakeoff_corpus.json"))
     ap.add_argument("--reuse-cache", action="store_true")
     ap.add_argument("--resample", action="store_true", help="force fresh sampling")
+    ap.add_argument("--model-override", action="append", default=[], metavar="KEY=SRC",
+                    help="override a model's source (HF repo id or local path); repeatable")
     args = ap.parse_args()
 
     model_keys = [k.strip() for k in args.models.split(",") if k.strip()]
@@ -470,6 +473,18 @@ def main() -> int:
     if unknown:
         print(f"Unknown model keys: {unknown}. Known: {list(MODEL_SPECS)}", file=sys.stderr)
         return 2
+
+    overrides: Dict[str, str] = {}
+    for ov in args.model_override:
+        if "=" not in ov:
+            print(f"Invalid --model-override (want KEY=SRC): {ov}", file=sys.stderr)
+            return 2
+        k, v = ov.split("=", 1)
+        k = k.strip()
+        if k not in MODEL_SPECS:
+            print(f"Unknown model key in override: {k}", file=sys.stderr)
+            return 2
+        overrides[k] = v.strip()
 
     cache_path = Path(args.cache_path)
     corpus = None
@@ -529,6 +544,8 @@ def main() -> int:
     results: List[dict] = []
     for key in model_keys:
         spec = MODEL_SPECS[key]
+        if key in overrides:
+            spec = dataclasses.replace(spec, model_id=overrides[key])
         print(f"\n=== {key} ({spec.model_id}) ===")
         try:
             r = evaluate_model(
