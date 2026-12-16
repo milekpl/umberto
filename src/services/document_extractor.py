@@ -255,6 +255,7 @@ class EPUBExtractor(BaseExtractor):
             )
 
         try:
+            import ebooklib  # package-level constants (ITEM_DOCUMENT)
             from ebooklib import epub
             from bs4 import BeautifulSoup
 
