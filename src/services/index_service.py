@@ -2730,6 +2730,27 @@ class UnifiedIndexService:
             )
         return self._sync_manager.get_health_status()
 
+    @staticmethod
+    def _is_timeout_error(exc: Exception) -> bool:
+        """True for client-side timeouts (httpx/urllib3/qdrant-client phrasing)."""
+        if isinstance(exc, TimeoutError):
+            return True
+        msg = str(exc).lower()
+        return "timed out" in msg or "timeout" in msg
+
+    def _delete_verified_gone(self, missing: List[str], exc: Exception) -> bool:
+        """After a timed-out delete, ask the server whether the points are
+        actually gone — the server may have completed the delete before the
+        client gave up (observed live: 25k points removed while the client
+        raised "timed out"). Any doubt returns False; prune must then fail
+        loudly instead of pretending cleanup succeeded."""
+        if not self._is_timeout_error(exc):
+            return False
+        try:
+            return self.qdrant.count_by_file_paths(missing) == 0
+        except Exception:
+            return False
+
     def prune_orphans(
         self, progress_callback=None, dry_run: bool = False
     ) -> Dict[str, Any]:
@@ -2802,7 +2823,21 @@ class UnifiedIndexService:
             return result
 
         result["checked"] = len(file_docs)
-        missing = [fp for fp in sorted(file_docs) if not os.path.exists(fp)]
+        qdrant_missing = [fp for fp in sorted(file_docs) if not os.path.exists(fp)]
+        # Sidecar-only orphans: listed in index_metadata.json but already gone
+        # from Qdrant (a previous prune can die between the Qdrant delete and
+        # the sidecar save — e.g. a client timeout after the server completed).
+        # Re-running prune must repair Tantivy + sidecar for these too.
+        try:
+            sidecar_paths = self._get_indexed_files()
+        except Exception:
+            sidecar_paths = set()
+        qdrant_missing_set = set(qdrant_missing)
+        extra_missing = sorted(
+            fp for fp in sidecar_paths
+            if not os.path.exists(fp) and fp not in qdrant_missing_set
+        )
+        missing = sorted(qdrant_missing + extra_missing)
         result["missing"] = len(missing)
         if not missing:
             return result
@@ -2827,17 +2862,34 @@ class UnifiedIndexService:
             return result
 
         try:
-            # One batched delete in Qdrant (single round-trip)
-            self.qdrant.delete_by_file_paths(missing)
+            # One batched delete in Qdrant (single round-trip). The server may
+            # COMPLETE the delete even when the client abandons it on timeout;
+            # in that case verify server state and continue instead of leaving
+            # Tantivy/sidecar behind with ghost records.
+            try:
+                self.qdrant.delete_by_file_paths(missing)
+            except Exception as e:
+                if self._delete_verified_gone(missing, e):
+                    logger.warning(
+                        f"Qdrant delete timed out but server-side state verified "
+                        f"({len(missing)} path(s) absent); continuing cleanup"
+                    )
+                else:
+                    raise
 
-            # Local Tantivy deletes (no network cost)
+            # Local Tantivy deletes (no network cost). Paths known from the
+            # Qdrant scan delete by doc_id; sidecar-only orphans (points
+            # already gone) delete by file_path term in ONE writer session.
             orphan_docs: set = set()
             for fp in missing:
-                orphan_docs |= file_docs[fp]
+                orphan_docs |= file_docs.get(fp, set())
+            sidecar_only = [fp for fp in missing if fp not in file_docs]
             if self.tantivy:
                 for did in orphan_docs:
                     self.tantivy.delete_by_doc_id(did)
-            result["deleted"] += len(orphan_docs)
+                if sidecar_only:
+                    self.tantivy.delete_by_file_paths(sidecar_only)
+            result["deleted"] += len(orphan_docs) + len(sidecar_only)
 
             # Single sidecar update for all pruned files
             indexed = self._get_indexed_files()

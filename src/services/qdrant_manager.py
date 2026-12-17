@@ -242,7 +242,11 @@ class QdrantManager:
             from qdrant_client import QdrantClient
             from qdrant_client.models import VectorParams, Distance, HnswConfigDiff
 
-            _CONNECT_TIMEOUT = 10  # seconds
+            # HDD-backed Docker volume: a 25k-point delete can exceed 10s
+            # while the server still completes it (observed live during
+            # prune). 60s keeps connection-refused fast-fails (a dead
+            # server raises immediately) but stops abandoning slow deletes.
+            _CONNECT_TIMEOUT = 60  # seconds
 
             if self.config.connection_mode == "local" and self.config.path:
                 # Local persistent storage
@@ -813,6 +817,42 @@ class QdrantManager:
             total += getattr(result, "affected", None) or getattr(
                 result, "points_affected", 0
             )
+        return total
+
+    def count_by_file_paths(self, file_paths: List[str]) -> int:
+        """
+        Exact count of points whose file_path is in the given set (chunked
+        like delete_by_file_paths).
+
+        Used to reconcile prune after a client-side delete timeout: the
+        server may have completed the delete even when the client gave up.
+
+        Args:
+            file_paths: File paths to count chunks for.
+
+        Returns:
+            Number of matching points.
+        """
+        if not file_paths:
+            return 0
+
+        from qdrant_client.models import Filter, FieldCondition, MatchAny
+
+        total = 0
+        for start in range(0, len(file_paths), self._DELETE_PATH_CHUNK):
+            chunk = list(file_paths[start:start + self._DELETE_PATH_CHUNK])
+            result = self.client.count(
+                collection_name=self.config.collection_name,
+                count_filter=Filter(
+                    must=[
+                        FieldCondition(
+                            key="file_path", match=MatchAny(any=chunk)
+                        )
+                    ]
+                ),
+                exact=True,
+            )
+            total += getattr(result, "count", 0) or 0
         return total
 
     def delete_by_doc_id(self, doc_id: str) -> int:

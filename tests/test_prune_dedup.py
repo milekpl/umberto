@@ -58,6 +58,9 @@ class TestPruneOrphans:
             [MagicMock(payload={"file_path": str(f)})],
             None,
         )
+        # Hermetic: sidecar union + save must not touch real state.
+        svc._get_indexed_files = lambda: {str(f)}
+        svc._save_metadata = MagicMock(return_value=True)
 
         result = svc.prune_orphans()
         assert result["checked"] == 1
@@ -79,6 +82,9 @@ class TestPruneOrphans:
             [MagicMock(payload={"file_path": "/nonexistent/file.pdf", "doc_id": "doc_dead"})],
             None,
         )
+        # Hermetic: sidecar union + save must not touch real state.
+        svc._get_indexed_files = lambda: {"/nonexistent/file.pdf"}
+        svc._save_metadata = MagicMock(return_value=True)
 
         result = svc.prune_orphans()
         assert result["checked"] == 1

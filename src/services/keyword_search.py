@@ -505,6 +505,43 @@ class TantivySearch:
             logger.error(f"Delete failed: {e}")
             return 0
 
+    def delete_by_file_paths(self, file_paths) -> int:
+        """
+        Delete all docs whose file_path matches (raw tokenizer: the whole
+        path is one term).
+
+        Used by prune repair for sidecar-only orphans whose Qdrant points
+        are already gone, so no doc_id is known. One writer session, one
+        reload.
+
+        Args:
+            file_paths: File paths whose chunks should all be removed.
+
+        Returns:
+            Number of file paths deleted (tantivy's per-term delete count
+            is unreliable — never use it for bookkeeping).
+        """
+        try:
+            if not file_paths:
+                return 0
+            if not self._use_tantivy:
+                before = len(self._in_memory_docs)
+                paths = set(file_paths)
+                self._in_memory_docs = [
+                    d for d in self._in_memory_docs
+                    if d.get("file_path") not in paths
+                ]
+                return before - len(self._in_memory_docs)
+
+            with self._index.writer() as writer:
+                for fp in file_paths:
+                    writer.delete_documents_by_term("file_path", fp)
+            self._index.reload()
+            return len(file_paths)
+        except Exception as e:
+            logger.error(f"Delete by file_path failed: {e}")
+            return 0
+
     def _delete_by_chunks(self, chunk_ids: List[str]) -> int:
         """
         Delete chunks by chunk_id (used by deduplicate_by_filepath).
