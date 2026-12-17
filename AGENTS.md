@@ -19,7 +19,7 @@ GPU-accelerated semantic document search application with keyword search fallbac
 |---------|---------|
 | `src/` | Application source code (see `src/AGENTS.md`) |
 | `tests/` | Test suites (see `tests/AGENTS.md`) |
-| `scripts/` | Service install scripts |
+| `scripts/` | Legacy service wrapper + utilities (data migration, bake-off runner) |
 
 ## For AI Agents
 
@@ -79,7 +79,13 @@ GPU-accelerated semantic document search application with keyword search fallbac
   re-index. Qdrant point IDs in live collections are mixed-scheme
   (legacy uint + uuid5(NAMESPACE_URL, chunk_id)) — address points by
   payload fields (chunk_id), never by computed IDs.
-- Windows service UmbertoIndexer is OPTIONAL (GUI auto-spawns an
-  in-process worker). Its SCM registration can go stale (exit 1077);
-  fix by Remove → Install service again (elevated).
+- Windows service UmbertoIndexer is LEGACY / not needed. The GUI spawns
+  the same indexing_worker.py as a DETACHED subprocess (pythonw +
+  DETACHED_PROCESS, stderr → data/worker_stderr.log), the job queue is a
+  file-locked JSON file, and the worker auto-resumes checkpoints at
+  startup — so an SCM host adds nothing unique. This machine's
+  registration is stale (STOPPED, exit 1077); remove it elevated:
+  `python scripts/service_windows.py remove`. The script stays in git as
+  a headless-server escape hatch; for boot-time indexing prefer Task
+  Scheduler (runs as the user, no SCM staleness, no pywin32).
 -->
