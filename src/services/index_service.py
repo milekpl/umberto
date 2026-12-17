@@ -267,6 +267,14 @@ class SearchResult:
     keywords: Optional[List[str]] = None
     publication_year: Optional[int] = None
     retracted: Optional[bool] = None
+    # Duplicate merging: several Zotero copies of the same paper (different
+    # storage folders) share identical extracted text but get distinct doc_ids
+    # (derived from file_path). content_hash (MD5 of the full extracted text)
+    # identifies them; duplicate_count/duplicate_paths enumerate the other
+    # copies library-wide (populated best-effort by _annotate_duplicates).
+    content_hash: str = ""
+    duplicate_count: int = 0
+    duplicate_paths: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -281,6 +289,201 @@ class IndexStats:
     embedding_model: str = ""
     storage_bytes: int = 0
     indexing_time_ms: float = 0.0
+
+
+def _collapse_by_content_hash(results: List["SearchResult"]) -> List["SearchResult"]:
+    """Merge results whose documents share identical extracted text.
+
+    Copies of the same paper in different Zotero storage folders get distinct
+    doc_ids (derived from file_path), so doc_id dedup cannot merge them.
+    Keeps the highest-scoring result per content_hash and records how many
+    copies were collapsed WITHIN the window; _annotate_duplicates below
+    replaces that with the index-wide count. Results without a hash pass
+    through untouched.
+    """
+    best: Dict[str, "SearchResult"] = {}
+    collapsed: Dict[str, int] = {}
+    kept: List["SearchResult"] = []
+    for r in results:
+        if not r.content_hash:
+            kept.append(r)
+            continue
+        cur = best.get(r.content_hash)
+        if cur is None:
+            best[r.content_hash] = r
+            collapsed[r.content_hash] = 0
+            kept.append(r)
+        else:
+            collapsed[r.content_hash] += 1
+            if r.final_score > cur.final_score:
+                kept[kept.index(cur)] = r
+                best[r.content_hash] = r
+    for h, r in best.items():
+        r.duplicate_count = collapsed.get(h, 0)
+    return sorted(kept, key=lambda x: x.final_score, reverse=True)
+
+
+def _fill_missing_hashes(service, results: List["SearchResult"]) -> List["SearchResult"]:
+    """Fetch content_hash for results that lack one (keyword-side hits).
+
+    Tantivy-fed SearchResult objects don't carry the Qdrant payload field;
+    one bulk scroll by doc_id (payload-indexed) backfills the hashes so
+    _collapse_by_content_hash also merges keyword-side duplicates without a
+    keyword-schema rebuild. Best-effort: on failure results stay hash-less
+    (no merging, no error).
+    """
+    qdrant = getattr(service, "qdrant", None)
+    if qdrant is None:
+        return results
+    missing = sorted({r.doc_id for r in results if not r.content_hash and r.doc_id})
+    if not missing:
+        return results
+    try:
+        mapping = qdrant.find_content_hashes_by_doc_ids(missing)
+    except Exception as e:
+        logger.warning("content_hash backfill failed (duplicate merging skipped): %s", e)
+        return results
+    for r in results:
+        if not r.content_hash and r.doc_id in mapping:
+            r.content_hash = mapping[r.doc_id]
+    return results
+
+
+def _annotate_duplicates(service, results: List["SearchResult"]) -> List["SearchResult"]:
+    """Replace window-level duplicate counts with index-wide ones.
+
+    One bulk Qdrant scroll enumerates every indexed doc sharing each result's
+    content_hash. Best-effort: on backend failure the window-level counts from
+    _collapse_by_content_hash are kept and search continues — duplicate
+    metadata is cosmetic and never worth failing a search over.
+    """
+    qdrant = getattr(service, "qdrant", None)
+    if qdrant is None:
+        return results
+    hashes = sorted({r.content_hash for r in results if r.content_hash})
+    if not hashes:
+        return results
+    try:
+        mapping = qdrant.find_docs_by_content_hashes(hashes)
+    except Exception as e:
+        logger.warning("Duplicate enumeration failed (search continues): %s", e)
+        return results
+    for r in results:
+        docs = mapping.get(r.content_hash) if r.content_hash else None
+        if not docs:
+            continue
+        others = [d for d in docs if d.get("doc_id") != r.doc_id]
+        seen_paths: List[str] = []
+        seen_docs = set()
+        for d in others:
+            did = d.get("doc_id", "")
+            if did:
+                seen_docs.add(did)
+            p = d.get("file_path", "")
+            if p and p not in seen_paths:
+                seen_paths.append(p)
+        r.duplicate_count = len(seen_docs)
+        r.duplicate_paths = seen_paths
+    return results
+
+
+_NEAR_DUP_TITLE_JAC = 0.60
+_NEAR_DUP_TEXT_JAC = 0.65
+
+
+def _token_set(s: str) -> set:
+    return set(re.findall(r"[a-z0-9]+", (s or "").lower()))
+
+
+def _jaccard(a: set, b: set) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _merge_near_duplicates(results: List["SearchResult"]) -> List["SearchResult"]:
+    """Merge window results that are near-duplicates of one document.
+
+    Exact content_hash collapsing cannot catch copies of the same paper
+    whose extracted text differs slightly (different PDF renderings of one
+    work get different hashes). Star clustering over the displayed window:
+    each result, in score order, is compared against already-kept
+    representatives and merges into one when BOTH normalized-title and
+    snippet token-Jaccard clear their thresholds. The dual gate keeps
+    distinct same-topic papers apart (titles alone are not enough, snippets
+    alone are not enough). Results without snippet text never merge.
+    Pure function — no backend calls; counts add on top of what
+    _annotate_duplicates recorded index-wide.
+    """
+    if len(results) < 2:
+        return results
+    kept: List["SearchResult"] = []
+    kept_titles: List[set] = []
+    kept_texts: List[set] = []
+    for r in sorted(results, key=lambda x: x.final_score, reverse=True):
+        rt, rx = _token_set(r.title), _token_set(r.text)
+        target = None
+        for i in range(len(kept)):
+            if (_jaccard(rt, kept_titles[i]) >= _NEAR_DUP_TITLE_JAC
+                    and _jaccard(rx, kept_texts[i]) >= _NEAR_DUP_TEXT_JAC):
+                target = i
+                break
+        if target is None:
+            kept.append(r)
+            kept_titles.append(rt)
+            kept_texts.append(rx)
+        else:
+            rep = kept[target]
+            rep.duplicate_count += 1
+            p = r.file_path
+            if p and p not in rep.duplicate_paths:
+                rep.duplicate_paths.append(p)
+    return kept
+
+
+def group_duplicate_clusters(points) -> Tuple[List[dict], Dict[str, int]]:
+    """Cluster indexed points by content_hash for the `dupes` report.
+
+    points: iterable of dicts with a "payload" mapping (Qdrant scroll rows).
+    Pure function — unit-tested without a backend. Returns (clusters, stats);
+    clusters sorted by doc_count descending.
+    """
+    by_hash: Dict[str, Dict[str, dict]] = {}
+    total_points = 0
+    doc_ids = set()
+    for p in points:
+        total_points += 1
+        pay = p.get("payload") or {}
+        did = pay.get("doc_id") or ""
+        if did:
+            doc_ids.add(did)
+        ch = pay.get("content_hash") or ""
+        if not ch:
+            continue
+        docs = by_hash.setdefault(ch, {})
+        if did and did not in docs:
+            docs[did] = {
+                "doc_id": did,
+                "file_path": pay.get("file_path", ""),
+                "title": pay.get("title", ""),
+            }
+    clusters = []
+    for ch, docs in by_hash.items():
+        if len(docs) >= 2:
+            clusters.append({
+                "content_hash": ch,
+                "doc_count": len(docs),
+                "docs": sorted(docs.values(), key=lambda d: d["doc_id"]),
+            })
+    clusters.sort(key=lambda c: -c["doc_count"])
+    stats = {
+        "points": total_points,
+        "unique_docs": len(doc_ids),
+        "unique_hashes": len(by_hash),
+        "clusters": len(clusters),
+        "redundant_docs": sum(c["doc_count"] - 1 for c in clusters),
+    }
+    return clusters, stats
 
 
 class TextChunker:
@@ -1731,8 +1934,20 @@ class UnifiedIndexService:
                 seen[r.doc_id] = r
         deduped = sorted(seen.values(), key=lambda x: x.final_score, reverse=True)
 
+        # 5b. Backfill hashes for keyword-side hits, then merge text-identical
+        # documents (multiple Zotero copies of the same paper share
+        # content_hash but have distinct doc_ids). Collapse within the window;
+        # step 6b below annotates index-wide counts.
+        deduped = _fill_missing_hashes(self, deduped)
+        deduped = _collapse_by_content_hash(deduped)
+        for _i, _r in enumerate(deduped, 1):  # re-rank after collapse (no gaps)
+            _r.rank = _i
+
         # 6. Slice for pagination
         results = deduped[offset:offset + top_k]
+
+        # 6b. Index-wide duplicate annotation (best-effort, one bulk RPC).
+        results = _annotate_duplicates(self, results)
 
         # 7. Fill missing snippet texts (R17 dropped "text" from the search
         #    payload) with ONE bulk Qdrant retrieve for the displayed chunks.
@@ -1750,6 +1965,13 @@ class UnifiedIndexService:
                         r.text = t
             except Exception as e:
                 logger.warning(f"Snippet enrichment failed: {e}")
+
+        # 7b. Near-duplicate merge within the displayed window (needs the
+        # enriched snippet texts; runs after annotate so index-wide exact
+        # counts are preserved and near-merge counts add on top).
+        results = _merge_near_duplicates(results)
+        for _i, _r in enumerate(results, 1):  # re-rank after merge (no gaps)
+            _r.rank = _i
 
         return results
 
@@ -1835,6 +2057,7 @@ class UnifiedIndexService:
                 final_score=0,
                 rank=0,
                 source="semantic",
+                content_hash=r.payload.get("content_hash", ""),
                 **_meta(r.payload),
             )
 

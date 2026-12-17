@@ -364,14 +364,18 @@ def create_app() -> FastMCP:
 
                 output = []
                 for r in results:
-                    output.append({
+                    entry = {
                         "doc_id": r.doc_id,
                         "title": r.title,
                         "file_path": r.file_path,
                         "text": r.text if content != "metadata_only" else "",
                         "score": round(r.final_score, 4),
                         "source": r.source,
-                    })
+                    }
+                    # Duplicate copies (identical extracted text) — only when known
+                    if getattr(r, "duplicate_count", 0):
+                        entry["duplicate_count"] = r.duplicate_count
+                    output.append(entry)
 
                 if content == "full_text" and output:
                     output = _enrich_full_text(service, output)

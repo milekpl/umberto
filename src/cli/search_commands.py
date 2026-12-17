@@ -6,6 +6,7 @@ Commands:
   list        List all indexed documents
   doc-get     Get full text of a document by doc_id
   doc-pull    Get original file path of a document by doc_id
+  dupes       Report duplicate documents (identical extracted text across copies)
 
 All commands support --json for machine-parseable output (agent use).
 """
@@ -17,7 +18,12 @@ import sys
 from datetime import datetime
 from typing import Any, Dict, List
 
-from src.services.index_service import UnifiedIndexService, IndexConfig, SearchResult
+from src.services.index_service import (
+    UnifiedIndexService,
+    IndexConfig,
+    SearchResult,
+    group_duplicate_clusters,
+)
 from src.services.query_builder import build_tantivy_query, QueryBuildError
 from src.services.document_extractor import DocumentExtractor
 
@@ -96,6 +102,10 @@ def _search_result_to_dict(r: SearchResult) -> Dict[str, Any]:
         d["publication_year"] = r.publication_year
     if r.retracted is not None:
         d["retracted"] = r.retracted
+    if r.duplicate_count:
+        d["duplicate_count"] = r.duplicate_count
+        if r.duplicate_paths:
+            d["duplicate_paths"] = r.duplicate_paths
     return d
 
 
@@ -316,6 +326,74 @@ def cmd_doc_pull(args: argparse.Namespace) -> int:
 # Parser wiring
 # ---------------------------------------------------------------------------
 
+def cmd_dupes(args) -> int:
+    """Report documents whose extracted text is identical (duplicate copies).
+
+    Several Zotero copies of the same paper (different storage folders,
+    byte-different but text-identical PDFs) are indexed as distinct doc_ids.
+    This command clusters the whole collection by content_hash and reports
+    the redundant copies, so they can be pruned from Zotero.
+    """
+    service = None
+    try:
+        service = _create_service(args.collection, keyword_only=True)
+        qm = service.qdrant
+        if qm is None:
+            print("ERROR: Qdrant not available", file=sys.stderr)
+            return 1
+
+        # Full-collection scan (payload only, no vectors). ~3k scroll RPCs
+        # on a 1.5M-point collection — minutes at worst, fine for a report.
+        points: List[Dict[str, Any]] = []
+        offset = None
+        while True:
+            page, offset = qm.client.scroll(
+                collection_name=qm.config.collection_name,
+                limit=512,
+                offset=offset,
+                with_payload=["doc_id", "file_path", "title", "content_hash"],
+                with_vectors=False,
+            )
+            points.extend({"payload": p.payload or {}} for p in page)
+            if offset is None:
+                break
+        clusters, stats = group_duplicate_clusters(points)
+
+        if args.json:
+            top = clusters if args.top <= 0 else clusters[:args.top]
+            _output_json({"stats": stats, "clusters": top})
+            return 0
+
+        print(f"Collection: {args.collection}")
+        print(f"Indexed points:      {stats['points']}")
+        print(f"Unique documents:    {stats['unique_docs']}")
+        print(f"Duplicate clusters:  {stats['clusters']}")
+        print(f"Redundant documents: {stats['redundant_docs']} (identical extracted text)")
+        print()
+        shown = clusters if args.top <= 0 else clusters[:args.top]
+        for i, c in enumerate(shown, 1):
+            print(f"{i}. {c['doc_count']} copies — content_hash {c['content_hash']}")
+            for d in c["docs"]:
+                title = (d.get("title") or "")[:70]
+                print(f"   - [{d['doc_id']}] {title}")
+                print(f"     {d.get('file_path', '')}")
+        if len(clusters) > len(shown):
+            print(f"... {len(clusters) - len(shown)} more clusters "
+                  "(--top 0 for all, --json for machine output)")
+        return 0
+
+    except Exception as e:
+        logger.exception("Duplicate report failed")
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    finally:
+        if service is not None:
+            try:
+                service.close()
+            except Exception:
+                pass
+
+
 def create_search_parsers(subparsers) -> None:
     """Add search/list/doc-* subparsers to the main CLI parser."""
 
@@ -358,3 +436,12 @@ def create_search_parsers(subparsers) -> None:
     p.add_argument("--collection", type=str, default="umberto",
                    help="Collection name (default: umberto)")
     p.set_defaults(func=cmd_doc_pull)
+
+    # dupes
+    p = subparsers.add_parser("dupes", help="Report duplicate documents (identical extracted text across copies)")
+    p.add_argument("--json", action="store_true", help="Output as JSON (for agent use)")
+    p.add_argument("--collection", type=str, default="umberto",
+                   help="Collection name (default: umberto)")
+    p.add_argument("--top", type=int, default=50,
+                   help="Max clusters to print in text mode, 0 = all (default: 50)")
+    p.set_defaults(func=cmd_dupes)

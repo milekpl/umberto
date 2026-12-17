@@ -188,7 +188,7 @@ SEARCH_PAYLOAD_FIELDS = [
     "uuid", "doc_id", "chunk_id", "file_path", "title", "metadata",
     "text",
     "doi", "article_title", "journal", "journal_abbrev", "authors",
-    "keywords", "publication_year", "mtime",
+    "keywords", "publication_year", "mtime", "content_hash",
 ]
 
 # Collections whose payload indexes have been ensured in this process.
@@ -400,6 +400,9 @@ class QdrantManager:
         "authors": "keyword",
         "keywords": "keyword",
         "publication_year": "integer",
+        # Search-side duplicate merging scrolls by content_hash (MD5 of the
+        # full extracted text); keyword index keeps that scroll O(matching).
+        "content_hash": "keyword",
     }
 
     def _ensure_payload_indexes(self, collection_name: str,
@@ -895,6 +898,84 @@ class QdrantManager:
             return {"healthy": True, "status": "ready", "points": info.points_count}
         except Exception as e:
             return {"healthy": False, "status": "error", "error": str(e)}
+
+    def find_docs_by_content_hashes(self, hashes: List[str]) -> Dict[str, List[dict]]:
+        """Find every indexed doc whose extracted text matches one of `hashes`.
+
+        Returns {content_hash: [{doc_id, file_path, title}, ...]} — one entry
+        per distinct doc_id. Used by search-result duplicate merging: several
+        Zotero copies of the same paper share content_hash but have distinct
+        doc_ids (derived from file_path). Requires the content_hash payload
+        index (created best-effort by _ensure_payload_indexes); callers treat
+        failures as non-fatal — duplicates are cosmetic metadata.
+        """
+        from qdrant_client.models import Filter, FieldCondition, MatchAny
+
+        if not hashes:
+            return {}
+        flt = Filter(must=[FieldCondition(
+            key="content_hash", match=MatchAny(any=list(hashes)))])
+        out: Dict[str, Dict[str, dict]] = {}
+        offset = None
+        while True:
+            page, offset = self.client.scroll(
+                collection_name=self.config.collection_name,
+                scroll_filter=flt,
+                limit=512,
+                offset=offset,
+                with_payload=["doc_id", "file_path", "title", "content_hash"],
+                with_vectors=False,
+            )
+            for p in page:
+                pay = p.payload or {}
+                ch = pay.get("content_hash")
+                did = pay.get("doc_id")
+                if not ch or not did:
+                    continue
+                docs = out.setdefault(ch, {})
+                if did not in docs:
+                    docs[did] = {
+                        "doc_id": did,
+                        "file_path": pay.get("file_path", ""),
+                        "title": pay.get("title", ""),
+                    }
+            if offset is None:
+                break
+        return {h: list(docs.values()) for h, docs in out.items()}
+
+    def find_content_hashes_by_doc_ids(self, doc_ids: List[str]) -> Dict[str, str]:
+        """Backfill content_hash for given docs (one bulk scroll, doc_id-indexed).
+
+        Returns {doc_id: content_hash} for docs having at least one point with
+        a non-empty hash. Gives Tantivy-fed search results duplicate-merge
+        capability without a keyword-schema rebuild.
+        """
+        from qdrant_client.models import Filter, FieldCondition, MatchAny
+
+        if not doc_ids:
+            return {}
+        flt = Filter(must=[FieldCondition(
+            key="doc_id", match=MatchAny(any=list(doc_ids)))])
+        out: Dict[str, str] = {}
+        offset = None
+        while True:
+            page, offset = self.client.scroll(
+                collection_name=self.config.collection_name,
+                scroll_filter=flt,
+                limit=512,
+                offset=offset,
+                with_payload=["doc_id", "content_hash"],
+                with_vectors=False,
+            )
+            for p in page:
+                pay = p.payload or {}
+                did = pay.get("doc_id")
+                ch = pay.get("content_hash")
+                if did and ch and did not in out:
+                    out[did] = ch
+            if offset is None:
+                break
+        return out
 
     def close(self) -> None:
         """Release the Qdrant client handle.

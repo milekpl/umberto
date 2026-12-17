@@ -435,6 +435,8 @@ _I18N_PL: dict[str, str] = {
     "Restore": "Przywróć",
     "Restored {n} files. Restart the app to pick them up.": "Przywrócono {n} plików. Uruchom aplikację ponownie, aby je załadować.",
     "Restore failed: {error}": "Przywracanie nie powiodło się: {error}",
+    "⧉ {n} other copies in library": "⧉ {n} inne kopie w bibliotece",
+    "Show copies": "Pokaż kopie",
 }
 
 
@@ -1217,6 +1219,17 @@ with tab_search:
                                             st.error(_t("Error: {error}", error=e))
                         else:
                             st.caption(_t("File not found"))
+
+                        # Duplicate-copies badge: several Zotero copies of the
+                        # same paper (identical extracted text, distinct doc_ids)
+                        _dup_count = getattr(result, "duplicate_count", 0) or 0
+                        if _dup_count > 0:
+                            st.caption(_t("⧉ {n} other copies in library", n=_dup_count))
+                            _dup_paths = getattr(result, "duplicate_paths", None) or []
+                            if _dup_paths:
+                                with st.expander(_t("Show copies"), expanded=False):
+                                    for _dp in _dup_paths:
+                                        st.code(_dp, language=None)
 
                         # Snippet: best chunk text, longer
                         snippet = result.text or ""
