@@ -38,6 +38,7 @@ GPU-accelerated semantic document search application with keyword search fallbac
 - `./umberto list [--json] [--collection Zotero]` — List all indexed documents
 - `./umberto doc-get --doc-id <id> [--json] [--collection Zotero]` — Get full text by doc_id
 - `./umberto doc-pull --doc-id <id> [--json] [--collection Zotero]` — Get file path by doc_id
+- `./umberto extract <file> [-o out.txt] [--force-ocr|--no-ocr] [--dpi N] [--max-pages N] [--json]` — Extract plain text from any supported document (PDF/DOCX/EPUB/DJVU/TXT...); scanned PDFs/DJVUs are OCR'd automatically (Pleias engine); default output is `<stem>.txt` next to the input
 - `./umberto search <query> --filter '{"field": "value"}'` — Filter by metadata (doi, journal, authors, year)
 - Always use `--json` and `--collection Zotero` for agent use
 - See skill `/umberto-search` for full documentation and JSON schemas

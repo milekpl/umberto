@@ -11,6 +11,7 @@ Command-line interface for indexing and managing the document search application
 |------|-------------|
 | `__init__.py` | Package initialization |
 | `commands.py` | CLI commands - index, search, etc. |
+| `extract_commands.py` | `extract` command - document → plain text with OCR fallback for scans |
 
 ## For AI Agents
 

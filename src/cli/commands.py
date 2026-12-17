@@ -812,6 +812,10 @@ def create_parser() -> argparse.ArgumentParser:
     from src.cli.manage_commands import create_manage_parsers
     create_manage_parsers(subparsers)
 
+    # Extraction command (document -> plain text, OCR fallback for scans)
+    from src.cli.extract_commands import create_extract_parsers
+    create_extract_parsers(subparsers)
+
     # Corpus indexing command
     index_corpus_parser = subparsers.add_parser(
         'index-corpus',
