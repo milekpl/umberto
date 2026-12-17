@@ -45,6 +45,7 @@ def _create_service(collection: str, keyword_only: bool = False) -> UnifiedIndex
     config.collection_name = collection
     config.skip_embedding = keyword_only
     config.qdrant_connection_mode = "docker"
+    config.read_only = True  # CLI search never indexes: skip extractor/OCR/disk probe (WP-B)
     return UnifiedIndexService(config)
 
 

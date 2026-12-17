@@ -232,12 +232,24 @@ Umberto exposes its search and retrieval capabilities as MCP tools, allowing AI 
 ### Running the MCP Server
 
 ```bash
+# Via the CLI (recommended — handles a missing 'mcp' package gracefully)
+umberto mcp
+umberto mcp --http --port 8765
+
+# Or directly via Python
 # Stdio transport (default — for Claude Desktop, Cursor)
 python -m src.mcp.server
 
 # HTTP transport (for remote access or web-based agents)
 python -m src.mcp.server --http --port 8765
 ```
+
+> **Note:** the MCP server runs in read-only mode (search/list/retrieve only —
+> it never indexes), and keeps a single service per collection for the
+> server's lifetime, so switching from metadata tools to semantic/hybrid
+> search does not pay a service-recreation cost. If the `mcp` Python package
+> is not installed, launching prints a short actionable error (wrapper path /
+> `pip install mcp`) instead of an ImportError traceback.
 
 ### Claude Desktop Configuration
 

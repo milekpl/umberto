@@ -90,6 +90,11 @@ _KNOWN_EMBEDDING_DIMS: Dict[str, int] = {
     "jinaai/jina-embeddings-v3": 1024,
 }
 
+# WP-B: upper bound for the facet aggregation used by the fast
+# list_indexed_documents path. If the facet returns this many (or more)
+# hits the answer may be truncated, so we fall back to the legacy scroll.
+_LIST_FACET_LIMIT = 1_000_000
+
 
 def _is_e5_family(model_id: str) -> bool:
     """True for E5-family models, which require role-specific input prefixes.
@@ -145,6 +150,10 @@ class IndexConfig:
     embedding_batch_size: int = 0  # 0 = auto-compute from GPU memory
     # Skip embedding loading (for rebuild-keyword which doesn't need embeddings)
     skip_embedding: bool = False
+    # Read-only consumer (MCP server, CLI search): never indexes, so skip the
+    # slow-disk probe, the document extractor, and OCR init — pure startup
+    # cost for processes that only query (WP-B).
+    read_only: bool = False
 
     # OCR fallback for scanned PDFs/DJVUs (Pleias-OCR ONNX, CPU).
     # Triggered when extraction reports a missing text layer or returns
@@ -577,11 +586,14 @@ class UnifiedIndexService:
 
         # Warn once if the data directory looks like slow storage (WP11):
         # HDD-backed tantivy/qdrant commits are dominated by fsync latency.
-        try:
-            _probe_dir = self.config.qdrant_path or str(_APP_DATA_DIR)
-            warn_if_slow_disk(_probe_dir)
-        except Exception:
-            pass  # diagnostics must never break service construction
+        # Read-only consumers skip the probe: they never commit, so fsync
+        # latency on the data dir is irrelevant to them (WP-B).
+        if not self.config.read_only:
+            try:
+                _probe_dir = self.config.qdrant_path or str(_APP_DATA_DIR)
+                warn_if_slow_disk(_probe_dir)
+            except Exception:
+                pass  # diagnostics must never break service construction
 
         # Lazy-load embedding model only when needed (for search/indexing)
         self.embedding_model = None
@@ -601,8 +613,15 @@ class UnifiedIndexService:
         # Initialize other components (embedding is lazy)
         self._init_qdrant()
         self._init_tantivy()
-        self._init_extractor()
-        self._init_ocr()
+        if self.config.read_only:
+            # WP-B: search-only consumer — extractor + OCR stack are dead
+            # weight here (their imports and capability probes dominate
+            # read-only cold start; this process never indexes).
+            self.extractor = None
+            self.ocr = None
+        else:
+            self._init_extractor()
+            self._init_ocr()
         self._init_embedding()
         # Start the embedding model loading in the background now, so the
         # first semantic search doesn't stall 10-60 s on model load.
@@ -2205,6 +2224,80 @@ class UnifiedIndexService:
     def list_indexed_documents(self) -> List[Tuple[str, str, int, float]]:
         """
         List all indexed documents.
+
+        Fast path (WP-B): one exact Qdrant facet aggregation
+        (doc_id -> chunk count) joined with the sidecar metadata. The
+        legacy path scrolls every point of the collection — ~30 s on the
+        1.5M-point Zotero collection, bound by per-page RPC round trips;
+        the facet answers the same question in ~0.5 s. Titles come from
+        the file-path stem (~98% payload-title parity; listing-only).
+        Any facet problem (missing client, error, truncation) falls back
+        to the legacy scroll untouched.
+
+        Returns:
+            List of (file_path, title, chunk_count, mtime) tuples
+        """
+        if not self.qdrant:
+            return self._list_indexed_documents_scroll()
+
+        try:
+            resp = self.qdrant.client.facet(
+                collection_name=self.config.collection_name,
+                key="doc_id",
+                exact=True,
+                limit=_LIST_FACET_LIMIT,
+            )
+            hits = list(getattr(resp, "hits", None) or [])
+        except Exception as e:
+            logger.warning(
+                f"Facet listing failed, falling back to full scroll: {e}"
+            )
+            return self._list_indexed_documents_scroll()
+
+        if len(hits) >= _LIST_FACET_LIMIT:
+            logger.warning(
+                f"Facet returned {len(hits)} hits (>= limit) — answer may be "
+                "truncated; falling back to full scroll"
+            )
+            return self._list_indexed_documents_scroll()
+
+        # Join facet doc_ids with sidecar stats: doc_id is the md5 of the
+        # file path (indexing code: f"doc_{hashlib.md5(file_path)[:12]}"),
+        # and the sidecar stats are keyed by path — recompute the mapping.
+        try:
+            stats = (self._load_metadata() or {}).get("indexed_file_stats", {}) or {}
+        except Exception:
+            stats = {}
+        id_to_path = {
+            f"doc_{hashlib.md5(fp.encode()).hexdigest()[:12]}": fp
+            for fp in stats
+        }
+
+        rows: List[Tuple[str, str, int, float]] = []
+        for hit in hits:
+            doc_id = getattr(hit, "value", None) or ""
+            if not doc_id:
+                continue
+            try:
+                count = int(getattr(hit, "count", 0) or 0)
+            except (TypeError, ValueError):
+                count = 0
+            file_path = id_to_path.get(doc_id, "")
+            if file_path:
+                title = Path(file_path).stem
+                mtime = float(stats[file_path].get("mtime", 0.0) or 0.0)
+            else:
+                # Qdrant has the doc but the sidecar doesn't (e.g. interrupted
+                # indexing) — keep the legacy placeholder convention.
+                title = doc_id
+                mtime = 0.0
+            rows.append((file_path, title, count, mtime))
+
+        logger.info(f"Facet listing found {len(rows)} unique documents")
+        return rows
+
+    def _list_indexed_documents_scroll(self) -> List[Tuple[str, str, int, float]]:
+        """Legacy full-scroll listing — fallback for the facet fast path.
 
         Returns:
             List of (file_path, title, chunk_count, mtime) tuples

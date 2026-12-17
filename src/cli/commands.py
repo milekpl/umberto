@@ -612,6 +612,38 @@ def cmd_index_corpus(args) -> int:
         return 1
 
 
+def cmd_mcp(args) -> int:
+    """Run the Umberto MCP server (stdio by default, --http for HTTP).
+
+    WP-B: friendly, actionable error when the 'mcp' package is missing —
+    the server module degrades to FastMCP=None instead of an ImportError
+    traceback at launch.
+    """
+    try:
+        from src.mcp import server as mcp_server
+    except ImportError:
+        mcp_server = None
+
+    if mcp_server is None or getattr(mcp_server, "FastMCP", None) is None:
+        sys.stderr.write(
+            "The 'mcp' Python package is required for the MCP server and is\n"
+            "not installed in this environment. Fix options:\n"
+            "  * launch via the wrapper:  umberto.cmd mcp\n"
+            "  * venv install:            .venv\\Scripts\\pip install mcp\n"
+            "  * global install:          pip install mcp\n"
+        )
+        return 1
+
+    if getattr(args, "http", False):
+        app = mcp_server.create_app()
+        app.settings.host = getattr(args, "host", "127.0.0.1")
+        app.settings.port = getattr(args, "port", 8765)
+        app.run(transport="streamable-http")
+    else:
+        mcp_server.main()
+    return 0
+
+
 def create_parser() -> argparse.ArgumentParser:
     """Create the argument parser with subcommands."""
     parser = argparse.ArgumentParser(
@@ -806,6 +838,22 @@ def create_parser() -> argparse.ArgumentParser:
         help='Articles per checkpoint batch (default: 100)'
     )
 
+    mcp_parser = subparsers.add_parser(
+        'mcp', help='Run the MCP server (stdio by default, --http for HTTP)'
+    )
+    mcp_parser.add_argument(
+        '--http', action='store_true',
+        help='Use streamable-HTTP transport instead of stdio'
+    )
+    mcp_parser.add_argument(
+        '--host', type=str, default='127.0.0.1',
+        help='Bind host for --http (default: 127.0.0.1)'
+    )
+    mcp_parser.add_argument(
+        '--port', type=int, default=8765,
+        help='Bind port for --http (default: 8765)'
+    )
+
     return parser
 
 
@@ -833,6 +881,8 @@ def cli():
         return _cmd_prune(args)
     elif args.command == 'index-corpus':
         return cmd_index_corpus(args)
+    elif args.command == 'mcp':
+        return cmd_mcp(args)
     elif hasattr(args, 'func'):
         return args.func(args)
     else:

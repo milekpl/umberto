@@ -71,6 +71,10 @@ class TestIndexServicePayloadNarrowing:
         svc.config = IndexConfig()
         svc.qdrant = MagicMock()
         svc.qdrant.client.scroll.return_value = ([], None)
+        # WP-B: list_indexed_documents prefers the facet fast path; force a
+        # facet failure so this test exercises the legacy scroll fallback,
+        # where payload narrowing (R17) still lives.
+        svc.qdrant.client.facet.side_effect = RuntimeError("facet unavailable")
         svc.tantivy = None
         svc._save_metadata = MagicMock()
 

@@ -22,7 +22,14 @@ _src_path = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 if _src_path not in sys.path:
     sys.path.insert(0, _src_path)
 
-from mcp.server.fastmcp import FastMCP, Context
+try:
+    from mcp.server.fastmcp import FastMCP, Context
+except ImportError:  # pragma: no cover — production path; tests monkeypatch
+    # The 'mcp' package is absent from this interpreter. Keep the module
+    # importable so entry points can print an actionable message instead of
+    # a bare ImportError traceback (WP-B).
+    FastMCP = None  # type: ignore[assignment]
+    Context = None  # type: ignore[assignment]
 from src.services.query_builder import build_tantivy_query, QueryBuildError
 
 logger = logging.getLogger(__name__)
@@ -79,7 +86,16 @@ class AppContext:
 
 
 def _get_service(collection: str, ctx: AppContext):
-    """Get or create a UnifiedIndexService for a collection."""
+    """Get or create the single UnifiedIndexService for a collection.
+
+    WP-B: ONE lean service per collection for the server's lifetime — the
+    old split (embedding-less service for metadata tools, close+recreate
+    when a search arrived) thrashed the expensive init path on every
+    metadata-then-search sequence. The service is read-only (never
+    indexes: no extractor, no OCR, no disk probe) but embedding-capable
+    (semantic search loads the model lazily; the construction-time
+    pre-warm thread keeps the first search fast).
+    """
     from src.services.index_service import UnifiedIndexService, IndexConfig
 
     if collection in ctx.services:
@@ -88,29 +104,8 @@ def _get_service(collection: str, ctx: AppContext):
     config = IndexConfig()
     config.collection_name = collection
     config.qdrant_connection_mode = "docker"
-    config.skip_embedding = True
-
-    svc = UnifiedIndexService(config)
-    ctx.services[collection] = svc
-    return svc
-
-
-def _ensure_search_service(collection: str, ctx: AppContext):
-    """Get or create a service with embedding support for search."""
-    from src.services.index_service import UnifiedIndexService, IndexConfig
-
-    if collection in ctx.services:
-        svc = ctx.services[collection]
-        if svc.config.skip_embedding:
-            svc.close()
-            del ctx.services[collection]
-        else:
-            return svc
-
-    config = IndexConfig()
-    config.collection_name = collection
-    config.qdrant_connection_mode = "docker"
-    config.skip_embedding = False
+    config.read_only = True         # search-only consumer — never indexes
+    config.skip_embedding = False   # semantic search needs the embedding model
 
     svc = UnifiedIndexService(config)
     ctx.services[collection] = svc
@@ -304,7 +299,7 @@ def create_app() -> FastMCP:
                 return json.dumps(_dedupe_by_doc(results))
 
             elif mode == "semantic":
-                service = _ensure_search_service(collection, app_ctx)
+                service = _get_service(collection, app_ctx)
                 if not service.qdrant:
                     return json.dumps({"error": "Qdrant not available"})
 
@@ -356,7 +351,7 @@ def create_app() -> FastMCP:
                 return json.dumps(_dedupe_by_doc(results))
 
             else:  # hybrid
-                service = _ensure_search_service(collection, app_ctx)
+                service = _get_service(collection, app_ctx)
                 results = service.search(
                     query=query, top_k=top_k, offset=offset,
                     query_filter=filter,
@@ -634,14 +629,37 @@ def _enrich_full_text(service, results: List[Dict[str, Any]]) -> List[Dict[str, 
 # Entry points
 # ---------------------------------------------------------------------------
 
+_MCP_MISSING_MSG = (
+    "The MCP server requires the 'mcp' Python package, which is not\n"
+    "installed in this environment.\n"
+    "\n"
+    "Fix options:\n"
+    "  1. Launch via the wrapper:            umberto.cmd mcp\n"
+    "  2. Install into the active venv:      .venv\\Scripts\\pip install mcp\n"
+    "  3. Install globally:                  pip install mcp\n"
+)
+
+
+def _require_fastmcp() -> bool:
+    """Return True if FastMCP is available; else print an actionable error."""
+    if FastMCP is None:
+        print(_MCP_MISSING_MSG, file=sys.stderr)
+        return False
+    return True
+
+
 def main():
     """Stdio transport entry point."""
+    if not _require_fastmcp():
+        raise SystemExit(1)
     app = create_app()
     app.run(transport="stdio")
 
 
 def main_http():
     """HTTP transport entry point."""
+    if not _require_fastmcp():
+        raise SystemExit(1)
     import argparse
     parser = argparse.ArgumentParser(description="Umberto MCP Server (HTTP)")
     parser.add_argument("--port", type=int, default=8765)
