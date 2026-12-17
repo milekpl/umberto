@@ -229,6 +229,20 @@ _I18N_PL: dict[str, str] = {
     "Documents": "Dokumenty",
     "Collections": "Kolekcje",
     "Settings": "Ustawienia",
+    "Duplicates": "Duplikaty",
+    "Duplicate Documents": "Zduplikowane dokumenty",
+    "Documents whose extracted text is identical — e.g. several Zotero copies of the same paper. The scan reads the whole collection and can take a few minutes on large libraries.": "Dokumenty o identycznym wyekstrahowanym tekście — np. kilka kopii tego samego artykułu w Zotero. Skan czyta całą kolekcję i może potrwać kilka minut przy dużych bazach.",
+    "Scan for duplicates": "Skanuj duplikaty",
+    "Scanning collection…": "Skanuję kolekcję…",
+    "Duplicate scan failed ({error}).": "Skanowanie duplikatów nie powiodło się ({error}).",
+    "{points} points · {unique} unique documents · {clusters} duplicate clusters · {redundant} redundant copies": "{points} punktów · {unique} unikalnych dokumentów · {clusters} grup duplikatów · {redundant} zbędnych kopii",
+    "No duplicate documents found.": "Nie znaleziono zduplikowanych dokumentów.",
+    "{count} copies — {title}": "{count} kopii — {title}",
+    "Keep this copy": "Zachowaj tę kopię",
+    "Delete the redundant copies from the index (files on disk are kept).": "Usuń zbędne kopie z indeksu (pliki na dysku zostają).",
+    "Delete {n} redundant copies": "Usuń {n} zbędne kopie",
+    "Deleted {deleted} redundant copies ({failed} failed).": "Usunięto {deleted} zbędnych kopii ({failed} nie powiodło się).",
+    "Nothing deleted ({failed} failed).": "Nic nie usunięto ({failed} nie powiodło się).",
     "Enter your search query...": "Wpisz zapytanie...",
     "Search Mode": "Tryb wyszukiwania",
     "Hybrid (Recommended)": "Hybrydowe (zalecane)",
@@ -1096,8 +1110,8 @@ if not st.session_state.get("_embedding_warmed"):
         st.warning(_t("Embedding model could not be loaded ({error}). Semantic search will be unavailable.", error=str(_e)))
     st.session_state["_embedding_warmed"] = True
 
-tab_search, tab_documents, tab_collections, tab_settings = st.tabs(
-    [_t("Search"), _t("Documents"), _t("Collections"), _t("Settings")]
+tab_search, tab_documents, tab_collections, tab_dupes, tab_settings = st.tabs(
+    [_t("Search"), _t("Documents"), _t("Collections"), _t("Duplicates"), _t("Settings")]
 )
 
 # ---------------------------------------------------------------------------
@@ -1607,6 +1621,158 @@ with tab_collections:
             st.table(_stats_rows)
         if _qc is None:
             st.warning(_t("Qdrant is not reachable \u2014 point counts unavailable"))
+
+# ---------------------------------------------------------------------------
+# Duplicates Tab
+# ---------------------------------------------------------------------------
+
+with tab_dupes:
+    _dupes_flash = st.session_state.pop("_dupes_flash", None)
+    if _dupes_flash:
+        if _dupes_flash[0] == "ok":
+            st.success(_dupes_flash[1])
+        else:
+            st.error(_dupes_flash[1])
+
+    st.subheader(_t("Duplicate Documents"))
+    st.caption(
+        _t("Documents whose extracted text is identical — e.g. several Zotero copies of the same "
+           "paper. The scan reads the whole collection and can take a few minutes on large libraries.")
+    )
+
+    if st.button(_t("Scan for duplicates"), key="dupes_scan"):
+        try:
+            _dupes_svc = _collection_index_service(selected_collection)
+            with st.spinner(_t("Scanning collection…")):
+                _dupes_clusters, _dupes_stats = _dupes_svc.find_duplicate_clusters()
+            st.session_state["_dupes_result"] = {
+                "collection": selected_collection,
+                "clusters": _dupes_clusters,
+                "stats": _dupes_stats,
+            }
+            st.session_state["_dupes_page"] = 0
+        except Exception as _e:
+            st.session_state.pop("_dupes_result", None)
+            st.error(_t("Duplicate scan failed ({error}).", error=_e))
+
+    _dupes_res = st.session_state.get("_dupes_result")
+    if _dupes_res is not None and _dupes_res.get("collection") != selected_collection:
+        st.session_state.pop("_dupes_result", None)  # results from another collection
+        _dupes_res = None
+
+    if _dupes_res:
+        _ds = _dupes_res["stats"]
+        st.write(
+            _t(
+                "{points} points · {unique} unique documents · {clusters} duplicate clusters "
+                "· {redundant} redundant copies",
+                points=f"{_ds.get('points', 0):,}",
+                unique=f"{_ds.get('unique_docs', 0):,}",
+                clusters=_ds.get("clusters", 0),
+                redundant=_ds.get("redundant_docs", 0),
+            )
+        )
+        _dupes_clusters = _dupes_res["clusters"]
+        if not _dupes_clusters:
+            st.success(_t("No duplicate documents found."))
+        else:
+            _DUPES_PER_PAGE = 20
+            _dupes_total_pages = max(
+                1, (len(_dupes_clusters) + _DUPES_PER_PAGE - 1) // _DUPES_PER_PAGE
+            )
+            _dupes_page = min(st.session_state.get("_dupes_page", 0), _dupes_total_pages - 1)
+
+            if _dupes_total_pages > 1:
+                dp1, dp2, dp3 = st.columns([1, 2, 1])
+                with dp1:
+                    if st.button(_t("← Prev"), disabled=_dupes_page == 0, key="dupes_prev"):
+                        st.session_state["_dupes_page"] = _dupes_page - 1
+                        st.rerun()
+                with dp2:
+                    st.write(
+                        _t("Page {page} / {total}", page=_dupes_page + 1, total=_dupes_total_pages)
+                    )
+                with dp3:
+                    if st.button(
+                        _t("Next →"),
+                        disabled=_dupes_page >= _dupes_total_pages - 1,
+                        key="dupes_next",
+                    ):
+                        st.session_state["_dupes_page"] = _dupes_page + 1
+                        st.rerun()
+
+            for _c in _dupes_clusters[
+                _dupes_page * _DUPES_PER_PAGE : (_dupes_page + 1) * _DUPES_PER_PAGE
+            ]:
+                _c_hash = _c["content_hash"]
+                _c_key = _c_hash[:12]
+                _c_title = ((_c["docs"][0].get("title") or "")[:70]) or _c_hash[:12]
+                with st.expander(
+                    _t("{count} copies — {title}", count=_c["doc_count"], title=_c_title)
+                ):
+                    _dupes_labels = []
+                    for _d in _c["docs"]:
+                        _on_disk = bool(_d.get("file_path")) and os.path.exists(_d["file_path"])
+                        _dupes_labels.append(
+                            ("✓" if _on_disk else "✗") + "  " + (_d.get("file_path") or _d["doc_id"])
+                        )
+                    _dupes_keep = st.radio(
+                        _t("Keep this copy"),
+                        range(len(_c["docs"])),
+                        format_func=lambda _i, _labels=_dupes_labels: _labels[_i],
+                        key=f"dupes_keep_{_c_key}",
+                    )
+                    _dupes_confirmed = st.checkbox(
+                        _t("Delete the redundant copies from the index (files on disk are kept)."),
+                        key=f"dupes_conf_{_c_key}",
+                    )
+                    if st.button(
+                        _t("Delete {n} redundant copies", n=_c["doc_count"] - 1),
+                        key=f"dupes_del_{_c_key}",
+                        disabled=not _dupes_confirmed,
+                    ):
+                        _dupes_svc = _collection_index_service(selected_collection)
+                        _dupes_deleted = 0
+                        _dupes_failed = 0
+                        for _i, _d in enumerate(_c["docs"]):
+                            if _i == _dupes_keep:
+                                continue
+                            try:
+                                if _dupes_svc.delete_document(_d["doc_id"]):
+                                    _dupes_deleted += 1
+                                else:
+                                    _dupes_failed += 1
+                            except Exception:
+                                _dupes_failed += 1
+                        # keep the cached scan consistent without a re-scan
+                        _dupes_res["clusters"] = [
+                            _cc for _cc in _dupes_res["clusters"]
+                            if _cc["content_hash"] != _c_hash
+                        ]
+                        _dupes_res["stats"]["clusters"] = max(
+                            0, _dupes_res["stats"].get("clusters", 1) - 1
+                        )
+                        _dupes_res["stats"]["redundant_docs"] = max(
+                            0, _dupes_res["stats"].get("redundant_docs", 0) - _dupes_deleted
+                        )
+                        _dupes_res["stats"]["points"] = max(
+                            0, _dupes_res["stats"].get("points", 0) - _dupes_deleted
+                        )
+                        if _dupes_deleted:
+                            st.session_state["_dupes_flash"] = (
+                                "ok",
+                                _t(
+                                    "Deleted {deleted} redundant copies ({failed} failed).",
+                                    deleted=_dupes_deleted,
+                                    failed=_dupes_failed,
+                                ),
+                            )
+                        else:
+                            st.session_state["_dupes_flash"] = (
+                                "err",
+                                _t("Nothing deleted ({failed} failed).", failed=_dupes_failed),
+                            )
+                        st.rerun()
 
 # ---------------------------------------------------------------------------
 # Settings Tab

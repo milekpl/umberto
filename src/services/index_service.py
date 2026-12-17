@@ -2177,6 +2177,39 @@ class UnifiedIndexService:
 
         return list(sorted_results)
 
+    def find_duplicate_clusters(self, progress_callback=None):
+        """Scan the whole collection (payload-only) and group documents whose
+        extracted text is identical (same content_hash).
+
+        Backs the Streamlit Duplicates tab. Returns (clusters, stats) in the
+        same shape as the `dupes` CLI report (group_duplicate_clusters).
+        Best-effort: a missing backend or a failing scroll returns empty
+        results instead of raising.
+        """
+        empty = group_duplicate_clusters([])
+        if not self.qdrant:
+            return empty
+        try:
+            points: List[Dict[str, Any]] = []
+            offset = None
+            while True:
+                page, offset = self.qdrant.client.scroll(
+                    collection_name=self.qdrant.config.collection_name,
+                    limit=10000,
+                    offset=offset,
+                    with_payload=["doc_id", "file_path", "title", "content_hash"],
+                    with_vectors=False,
+                )
+                points.extend({"payload": p.payload or {}} for p in page)
+                if progress_callback:
+                    progress_callback(len(points))
+                if offset is None:
+                    break
+            return group_duplicate_clusters(points)
+        except Exception as e:
+            logger.error(f"Duplicate scan failed: {e}")
+            return empty
+
     def delete_document(self, doc_id: str) -> bool:
         """Delete document from all indexes."""
         deleted = False
