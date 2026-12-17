@@ -31,8 +31,8 @@ def _make_stubs(monkeypatch):
     calls = []
 
     class _ST:
-        def __new__(cls, model_name_or_path, device=None):
-            calls.append((model_name_or_path, device))
+        def __new__(cls, model_name_or_path, device=None, local_files_only=False):
+            calls.append((model_name_or_path, device, local_files_only))
             return _FakeModel(model_name_or_path)
 
     st_mod = types.ModuleType("sentence_transformers")

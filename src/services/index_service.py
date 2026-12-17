@@ -810,10 +810,28 @@ class UnifiedIndexService:
                     # Use sentence-transformers for all models including Jina v3
                     from sentence_transformers import SentenceTransformer
 
-                    model = SentenceTransformer(
-                        model_name_or_path=model_name,
-                        device=self.embedding_device,
-                    )
+                    # Offline-first: when the model is already in the local
+                    # HF cache, skip the ~35 s of Hub round-trips that happen
+                    # on every process start even for fully cached models.
+                    # Any offline failure (cache miss, corrupt cache, or an
+                    # old sentence-transformers without local_files_only
+                    # support) falls back to a normal load whose errors
+                    # propagate to the handler below as before.
+                    try:
+                        model = SentenceTransformer(
+                            model_name_or_path=model_name,
+                            device=self.embedding_device,
+                            local_files_only=True,
+                        )
+                    except Exception as offline_err:
+                        logger.debug(
+                            f"Offline model load failed ({offline_err}); "
+                            f"falling back to online load"
+                        )
+                        model = SentenceTransformer(
+                            model_name_or_path=model_name,
+                            device=self.embedding_device,
+                        )
                 finally:
                     if _old is not None:
                         os.environ["HF_HUB_DOWNLOAD_TIMEOUT"] = _old

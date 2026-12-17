@@ -67,14 +67,44 @@ New: `tests/test_list_fast_path.py` (6), `tests/test_mcp_lean.py` (7).
 
 ## Recommendations (measured, not yet implemented)
 
-1. **Offline model load** — when the model is already in the HF cache, pass
-   `local_files_only=True` (or set `HF_HUB_OFFLINE=1`) with an online fallback.
-   Saves ~35 s on every cold start. Low risk.
-2. **Move `.venv` (at least torch) to SSD** — the ~4 min cold `import torch`
-   is HDD-bound; on SSD it is seconds. Environment-level fix, no code change.
-3. **Eager prewarm at MCP server startup** (lifespan) — pays torch/model cost
-   during server spawn instead of the first semantic tool call; trade-off:
-   slower `initialize` handshake.
-4. Real MCP clients (e.g. Claude Desktop) often time out tool calls at 60–120 s,
-   shorter than the ~322 s true cold cost — mitigations 1–3 are what make cold
-   semantic search reliable in practice, not the probe numbers alone.
+1. ~~**Offline model load**~~ — **IMPLEMENTED**, see addendum below.
+2. ~~**Move `.venv` to SSD**~~ — **WITHDRAWN** per user constraint (C: drive
+   frequently nearly full; nothing moves).
+3. **Eager prewarm at MCP server startup** (lifespan) — optional now that
+   offline-first cuts warm-cache prewarm to ~11 s; value reduced.
+4. Real MCP clients (e.g. Claude Desktop) often time out tool calls at 60–120 s.
+   With offline-first, warm-cache cold start is ~13 s, but a truly cold OS
+   cache still pays the ~4 min HDD `import torch` — mitigations: keep the MCP
+   server / Streamlit app running (model stays cached in-process), or accept
+   the one-time post-boot cost.
+
+## Addendum — Offline-first model load (implemented 2026-12-17)
+
+**Change** (`src/services/index_service.py`, `_ensure_embedding_loaded`):
+`SentenceTransformer` is now constructed with `local_files_only=True` first;
+any failure (cache miss, corrupt cache, or an old sentence-transformers
+without the kwarg) falls back to a normal online load whose errors propagate
+as before. Covered by `tests/test_offline_model_load.py` (4 tests: offline
+hit, fallback, both-fail degradation contract, old-version kwarg tolerance);
+`tests/test_model_cache.py` fakes updated to the new signature.
+
+**Measurements** (warm OS cache, `tmp_cold_phase.py`, read-only Zotero service):
+
+| Phase | Before | After |
+|---|---|---|
+| prewarm (torch import + model load) | 36.8 s | **10.9 s** |
+| first search | 3.7 s | 0.3 s |
+| **total cold start** | **43.7 s** | **13.4 s (3.3×)** |
+
+Direct hub-check cost (`snapshot_download` on the cached model): online check
+18.9 s (cold network state) / 0.37 s (warm), `local_files_only=True` **0.01 s**
+every time — savings vary with network conditions (≈0.4–35 s), and startup no
+longer needs network at all when the model is cached.
+
+**Environment note**: during measurement the machine hit Windows error 1455
+("Plik stronicowania jest za mały…" — commit exhaustion; C: nearly full means
+the pagefile cannot grow), which contaminated one run (458.9 s total, 168.5 s
+init). Not code-related: model load needs ~4–6 GB of commit headroom; numbers
+above are from a clean run after memory freed up.
+
+**Suite**: 662 passed, 27 skipped.
