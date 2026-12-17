@@ -160,18 +160,18 @@ class CollectionManager:
         if 'sidecar_pattern' in updates:
             collection.sidecar_pattern = updates['sidecar_pattern']
 
-        # Name change requires special handling
+        # Rename is rejected on purpose (CODE_REVIEW R3 / 2.13): every data
+        # store (Qdrant collection, Tantivy dir, sidecar dir, checkpoint dir)
+        # is keyed by collection name, and no caller renames through this API.
+        # A metadata-only rename would orphan all four. Data-level rename is
+        # available in src/services/collection_ops.rename_collection_data for
+        # a future, fully wired flow; delete + re-create covers the need now.
         if 'name' in updates and updates['name'] != name:
-            new_name = updates['name']
-            if self.get_collection(new_name):
-                logger.warning(f"Cannot rename: collection '{new_name}' already exists")
-                return False
-
-            # Update active collection reference if needed
-            if self._active_collection_name == name:
-                self._active_collection_name = new_name
-
-            collection.name = new_name
+            logger.error(
+                "Rename rejected: '%s' -> '%s' would orphan index data "
+                "(stores are keyed by name); delete and re-create instead",
+                name, updates['name'])
+            return False
 
         self._save()
         logger.info(f"Updated collection: {name}")

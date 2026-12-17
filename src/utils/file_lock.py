@@ -6,7 +6,7 @@ Provides OS-level exclusive file locking that works across processes
 
 Windows: msvcrt.locking
 POSIX:   fcntl.flock
-Fallback: no-op (when neither is available, e.g. some受限 environments)
+Fallback: no-op (when neither is available, e.g. some restricted environments)
 """
 
 import os

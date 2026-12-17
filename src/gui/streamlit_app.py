@@ -157,6 +157,42 @@ def _save_qdrant_settings(url: str, api_key: str) -> bool:
         return False
 
 
+def _build_purge_qdrant_client():
+    """Plain Qdrant client for best-effort cleanup; None if unavailable.
+
+    Uses the app-configured URL/API key (src.config resolves env ->
+    settings.json -> default). Deliberately NOT a LocalQdrantManager:
+    cleanup only needs collection_exists/delete_collection, and the
+    manager would eagerly ensure collections/quantization side effects.
+    """
+    try:
+        from qdrant_client import QdrantClient
+        from src import config as app_config
+        return QdrantClient(url=app_config.QDRANT_URL,
+                            api_key=app_config.QDRANT_API_KEY or None,
+                            timeout=15)
+    except Exception:
+        return None
+
+
+def _purge_collection_storage(name: str) -> list:
+    """Best-effort removal of every store belonging to collection *name*.
+
+    Returns a list of human-readable problems (empty == fully clean).
+    Never raises: the caller removes the metadata entry regardless, and
+    leftover data is surfaced so the user can fix it (doctor / prune).
+    """
+    problems = []
+    try:
+        from src.services import collection_ops
+        res = collection_ops.delete_collection_data(
+            name, qdrant_client=_build_purge_qdrant_client())
+        problems.extend(str(e) for e in res.get("errors", []))
+    except Exception as exc:
+        problems.append(f"storage purge failed: {exc}")
+    return problems
+
+
 def _run_prune(collection_name: str, dry_run: bool) -> dict:
     """Run orphan pruning for a collection (dry run or real)."""
     svc = _collection_index_service(collection_name)
@@ -347,6 +383,7 @@ _I18N_PL: dict[str, str] = {
     "Custom model ID (optional)": "Niestandardowy ID modelu (opcjonalnie)",
     "The default collection '{name}' cannot be deleted.": "Domy\u015blna kolekcja '{name}' nie mo\u017ce by\u0107 usuni\u0119ta.",
     "Collection '{name}' deleted.": "Kolekcja '{name}' usuni\u0119ta.",
+    "Cleanup issues: {detail}": "Problemy z czyszczeniem danych: {detail}",
     "Collection '{name}' created!": "Kolekcja '{name}' utworzona!",
     "Embedding model updated for '{name}'.": "Model osadzania zaktualizowany dla '{name}'.",
     "Path must be absolute (e.g. D:\\\\Umberto\\\\data).": "\u015acie\u017cka musi by\u0107 bezwzgl\u0119dna (np. D:\\\\Umberto\\\\data).",
@@ -1547,11 +1584,15 @@ with tab_collections:
                         if col.is_default_collection:
                             st.warning(_t("The default collection '{name}' cannot be deleted.", name=col.name))
                         else:
+                            _purge_problems = _purge_collection_storage(col.name)
                             collection_manager.delete_collection(col.name)
                             _get_all_collections.clear()
                             _get_collections_list.clear()
                             st.session_state["_collection_flash"] = {
-                                "message": _t("Collection '{name}' deleted.", name=col.name),
+                                "message": _t("Collection '{name}' deleted.", name=col.name)
+                                + (" " + _t("Cleanup issues: {detail}",
+                                            detail="; ".join(_purge_problems))
+                                  if _purge_problems else ""),
                                 "icon": "🗑️",
                             }
                             st.rerun()

@@ -294,3 +294,48 @@ class TestResultsToJson:
         assert parsed[0]["doc_id"] == "d1"
         assert parsed[0]["title"] == "T1"
         assert parsed[1]["final_score"] == 0.5
+
+
+class TestCollectionStoragePurge:
+    """R3/2.13: deleting a collection must purge its data stores, not just
+    the collections.json entry. The purge module (src/services/collection_ops.py)
+    is covered by tests/test_collection_ops.py; these tests cover the GUI glue.
+    """
+
+    def test_purge_passes_client_and_reports_errors(self, monkeypatch):
+        seen = {}
+
+        def fake_delete(name, qdrant_client=None):
+            seen["name"] = name
+            seen["client"] = qdrant_client
+            return {"collection": name, "qdrant_removed": False,
+                    "errors": ["qdrant down"]}
+
+        monkeypatch.setattr("src.services.collection_ops.delete_collection_data",
+                            fake_delete)
+        monkeypatch.setattr(streamlit_app, "_build_purge_qdrant_client",
+                            lambda: "CLIENT")
+        problems = streamlit_app._purge_collection_storage("Zotero")
+        assert seen == {"name": "Zotero", "client": "CLIENT"}
+        assert problems == ["qdrant down"]
+
+    def test_purge_swallows_unexpected_errors(self, monkeypatch):
+        def boom(name, qdrant_client=None):
+            raise RuntimeError("disk on fire")
+
+        monkeypatch.setattr("src.services.collection_ops.delete_collection_data",
+                            boom)
+        monkeypatch.setattr(streamlit_app, "_build_purge_qdrant_client",
+                            lambda: None)
+        problems = streamlit_app._purge_collection_storage("X")
+        assert len(problems) == 1
+        assert "disk on fire" in problems[0]
+
+    def test_delete_button_wired_to_storage_purge(self):
+        """Regression guard for the glue itself: the button handler only runs
+        on interaction, so imports never cover it. The original R3 bug was a
+        fully tested purge module that no caller invoked — pin the call site.
+        """
+        from pathlib import Path
+        text = Path(streamlit_app.__file__).read_text(encoding="utf-8")
+        assert "_purge_collection_storage(col.name)" in text

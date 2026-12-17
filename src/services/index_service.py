@@ -26,7 +26,6 @@ import traceback
 from pathlib import Path
 from typing import List, Dict, Optional, Any, Tuple, Sequence
 from dataclasses import dataclass, field
-from concurrent.futures import ThreadPoolExecutor
 import logging
 from datetime import datetime
 
@@ -626,9 +625,6 @@ class UnifiedIndexService:
         # Start the embedding model loading in the background now, so the
         # first semantic search doesn't stall 10-60 s on model load.
         self._prewarm_embedding()
-
-        # Thread pool for parallel processing
-        self._executor = ThreadPoolExecutor(max_workers=4)
 
         # Statistics
         self._stats = IndexStats()
