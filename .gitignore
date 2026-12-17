@@ -202,3 +202,6 @@ _list_collection.py
 start_mcp.sh
 .commandcode
 .zenflow
+
+# Session scratch (probe/benchmark/debug scripts and outputs)
+tmp_*
