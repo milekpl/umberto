@@ -1,11 +1,13 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     Umberto one-shot installer for Windows.
 
 .DESCRIPTION
     Installs all dependencies (Python, Git, Docker Desktop, Qdrant) and
-    registers the indexing worker + Streamlit UI to start automatically.
+    registers the Streamlit UI to start automatically. The indexing worker
+    starts at logon via Task Scheduler by default; the legacy pywin32
+    Windows Service host is only used with -PreferService.
 
     Safe to re-run — every step is idempotent.
 
@@ -24,6 +26,14 @@
 .PARAMETER SkipGpu
     Skip the GPU torch reinstall reminder.
 
+.PARAMETER PreferService
+    Use the legacy pywin32 Windows Service (UmbertoIndexer) for the indexing
+    worker instead of the default Task Scheduler logon task. Falls back to
+    Task Scheduler if the service install fails. In the default path any
+    existing service registration is removed (stale registrations caused
+    exit-1077 confusion and risk two workers fighting over the Tantivy
+    writer lock).
+
 .EXAMPLE
     # Run from PowerShell (will self-elevate to Admin):
     Set-ExecutionPolicy Bypass -Scope Process -Force
@@ -34,7 +44,8 @@ param(
     [string]$RepoUrl   = "https://github.com/milekpl/umberto",
     [string]$InstallDir = "$env:LOCALAPPDATA\Umberto\app",
     [int]   $QdrantPort = 6333,
-    [switch]$SkipGpu
+    [switch]$SkipGpu,
+    [switch]$PreferService
 )
 
 Set-StrictMode -Version Latest
@@ -323,32 +334,54 @@ function Ensure-DataDir([string]$root) {
 }
 
 # ---------------------------------------------------------------------------
-# Step 11: Install worker (Windows Service with Task Scheduler fallback)
+# Step 11: Install worker (Task Scheduler by default; Windows Service opt-in)
 # ---------------------------------------------------------------------------
 
 function Install-Worker([string]$root) {
     Write-Step "Indexing worker"
 
-    # Tier 1: pywin32 Windows Service
-    try {
-        Push-Location $root
-        # Remove stale registration (ignore errors)
-        & "$root\.venv\Scripts\python.exe" scripts\service_windows.py remove 2>$null
-        & "$root\.venv\Scripts\python.exe" scripts\service_windows.py install
-        Start-Service UmbertoIndexer -ErrorAction Stop
-        Pop-Location
-        Write-Ok "Windows Service 'UmbertoIndexer' installed and started."
-        return
-    } catch {
-        Pop-Location -ErrorAction SilentlyContinue
-        Write-Warn "Windows Service install failed: $_"
-        Write-Host "  Falling back to Task Scheduler..." -ForegroundColor Yellow
-    }
-
-    # Tier 2: Task Scheduler (ONLOGON, runs as current user)
     $taskName  = "UmbertoIndexerWorker"
     $workerExe = "`"$root\.venv\Scripts\python.exe`""
     $workerArg = "-m src.worker.indexing_worker"
+
+    # The pywin32 Windows Service host is LEGACY: the worker is a plain
+    # process (Task Scheduler restarts it at logon; the GUI can also spawn
+    # it detached). Default path removes any existing service registration;
+    # -PreferService keeps the old service-first behavior.
+    $svc = Get-Service -Name "UmbertoIndexer" -ErrorAction SilentlyContinue
+
+    if ($PreferService) {
+        try {
+            Push-Location $root
+            # Remove stale registration (ignore errors)
+            & "$root\.venv\Scripts\python.exe" scripts\service_windows.py remove 2>$null
+            & "$root\.venv\Scripts\python.exe" scripts\service_windows.py install
+            Start-Service UmbertoIndexer -ErrorAction Stop
+            Pop-Location
+            Write-Ok "Windows Service 'UmbertoIndexer' installed and started."
+            # Avoid a second worker: drop the Task Scheduler task if present.
+            Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+            return
+        } catch {
+            Pop-Location -ErrorAction SilentlyContinue
+            Write-Warn "Windows Service install failed: $_"
+            Write-Host "  Falling back to Task Scheduler..." -ForegroundColor Yellow
+        }
+    } elseif ($svc) {
+        Write-Warn "Legacy 'UmbertoIndexer' service found — removing it."
+        try {
+            if ($svc.Status -eq "Running") { Stop-Service -Name "UmbertoIndexer" -Force }
+            Push-Location $root
+            & "$root\.venv\Scripts\python.exe" scripts\service_windows.py remove 2>$null
+            Pop-Location
+            $null = sc.exe delete UmbertoIndexer
+            Write-Ok "Legacy service registration removed."
+        } catch {
+            Write-Warn "Could not fully remove the legacy service: $_"
+        }
+    }
+
+    # Default: Task Scheduler (ONLOGON, runs as current user)
     $action    = New-ScheduledTaskAction -Execute $workerExe -Argument $workerArg -WorkingDirectory $root
     $trigger   = New-ScheduledTaskTrigger -AtLogOn
     $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
