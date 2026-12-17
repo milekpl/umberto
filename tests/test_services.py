@@ -580,7 +580,9 @@ class TestUnifiedIndexService:
                 self.text = f"Content of {chunk_id}"
                 self.score = score
 
-        keyword = [MockKeywordResult("doc1", "chunk1", 0.7), MockKeywordResult("doc3", "chunk3", 0.6)]
+        # WP-A: doc_ids must match across backends (as in production —
+        # Tantivy and Qdrant share the doc_id); fusion merges at DOC level.
+        keyword = [MockKeywordResult("d1", "chunk1", 0.7), MockKeywordResult("d3", "chunk3", 0.6)]
 
         # Fuse
         results = service._fuse_results(semantic, keyword, top_k=3)

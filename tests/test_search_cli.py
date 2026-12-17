@@ -9,6 +9,7 @@ R5/R8: CLI search command wiring.
 """
 
 import argparse
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -100,3 +101,54 @@ def test_keyword_only_flag_implies_keyword_mode(monkeypatch):
     assert rc == 0
     svc.search.assert_not_called()
     svc.tantivy.search.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# WP-A: fast-path score calibration + doc-level dedup (RED before fix)
+# ---------------------------------------------------------------------------
+
+def _keyword_hits_raw(specs):
+    """TantivyResult list from (chunk_id, doc_id, raw_score) specs."""
+    return [
+        TantivyResult(
+            uuid=f"u-{cid}", doc_id=did, chunk_id=cid,
+            file_path=f"/corpus/{did}.txt", title=f"Doc {did}",
+            text=f"text of {cid}", score=score, rank=i + 1,
+        )
+        for i, (cid, did, score) in enumerate(specs)
+    ]
+
+
+def test_keyword_mode_scores_normalized(monkeypatch, capsys):
+    """The CLI keyword fast path must emit 0..1 scores (top hit = 1.0),
+    not raw BM25 scores like 30.558."""
+    hits = _keyword_hits_raw([("c1", "d1", 30.558), ("c2", "d2", 15.279)])
+    _patch_service(monkeypatch, tantivy_hits=hits)
+
+    rc = search_commands.cmd_search(_args(keyword_only=True, json=True))
+
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out[0]["final_score"] == pytest.approx(1.0, abs=1e-4)
+    assert out[0]["keyword_score"] == pytest.approx(1.0, abs=1e-4)
+    assert out[1]["final_score"] == pytest.approx(0.5, abs=1e-4)
+
+
+def test_keyword_mode_dedups_same_doc(monkeypatch, capsys):
+    """Two chunks of one doc in the page collapse to one result (best score
+    kept), ranks stay consecutive, distinct docs survive."""
+    hits = _keyword_hits_raw([
+        ("d1c1", "d1", 30.0),
+        ("d1c2", "d1", 20.0),
+        ("d2c1", "d2", 10.0),
+    ])
+    _patch_service(monkeypatch, tantivy_hits=hits)
+
+    rc = search_commands.cmd_search(_args(keyword_only=True, json=True))
+
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["doc_id"] for r in out] == ["d1", "d2"]
+    assert [r["rank"] for r in out] == [1, 2]
+    assert out[0]["chunk_id"] == "d1c1"  # best chunk of d1 kept
+    assert out[0]["final_score"] == pytest.approx(1.0, abs=1e-4)

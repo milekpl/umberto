@@ -52,23 +52,35 @@ def _output_json(data: Any) -> None:
     """Write JSON-serializable data to stdout.
 
     Uses UTF-8 encoding to avoid cp1250 charmap errors on Windows.
+    The wrapper is detached after flushing so garbage collection cannot
+    close the underlying stdout buffer (which would break later writes —
+    e.g. pytest capsys capture, or in-process CLI reuse).
     """
     import io
 
+    wrapper = None
     try:
         # If stdout is a real file (terminal), wrap buffer in UTF-8 writer
         if hasattr(sys.stdout, "buffer") and not isinstance(sys.stdout, io.StringIO):
             stdout = io.TextIOWrapper(
                 sys.stdout.buffer, encoding="utf-8", errors="replace"
             )
+            wrapper = stdout
         else:
             stdout = sys.stdout  # pytest capture / StringIO
     except Exception:
         stdout = sys.stdout
 
-    json.dump(data, stdout, indent=2, ensure_ascii=False, default=str)
-    stdout.write("\n")
-    stdout.flush()
+    try:
+        json.dump(data, stdout, indent=2, ensure_ascii=False, default=str)
+        stdout.write("\n")
+        stdout.flush()
+    finally:
+        if wrapper is not None:
+            try:
+                wrapper.detach()
+            except Exception:
+                pass
 
 
 def _search_result_to_dict(r: SearchResult) -> Dict[str, Any]:
@@ -149,6 +161,16 @@ def cmd_search(args: argparse.Namespace) -> int:
                 limit=args.top_k,
                 offset=args.offset,
             )
+            # WP-A: normalize raw BM25 scores to 0..1 (top hit = 1.0) and
+            # collapse multiple chunks of the same doc, keeping the best —
+            # matching UnifiedIndexService.search()'s doc-level contract.
+            # The tantivy call itself is unchanged (limit=top_k contract).
+            _max_score = max((r.score for r in tantivy_results), default=0.0)
+            _best: dict = {}
+            for r in tantivy_results[: args.top_k]:
+                prev = _best.get(r.doc_id)
+                if prev is None or r.score > prev.score:
+                    _best[r.doc_id] = r
             results = [
                 SearchResult(
                     doc_id=r.doc_id,
@@ -156,12 +178,14 @@ def cmd_search(args: argparse.Namespace) -> int:
                     file_path=r.file_path,
                     title=r.title,
                     text=r.text,
-                    keyword_score=r.score,
-                    final_score=r.score,
-                    rank=i + 1,
+                    keyword_score=(r.score / _max_score if _max_score > 0 else 0.0),
+                    final_score=(r.score / _max_score if _max_score > 0 else 0.0),
+                    rank=rank,
                     source="keyword",
                 )
-                for i, r in enumerate(tantivy_results[: args.top_k])
+                for rank, r in enumerate(
+                    sorted(_best.values(), key=lambda x: x.score, reverse=True), 1
+                )
             ]
         else:
             results = service.search(

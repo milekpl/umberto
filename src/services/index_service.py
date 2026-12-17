@@ -1919,8 +1919,24 @@ class UnifiedIndexService:
         # In single-backend modes the weighted score is monotonic in the raw
         # score, so only its scale is off — normalize it for clarity.
         if mode == "semantic":
-            for r in fused:
-                r.final_score = r.semantic_score
+            # WP-A: honest display calibration. The WP13 floor normalisation
+            # is correct for HYBRID RANKING (it stops compressed-window
+            # noise from burying keyword evidence), but in semantic-only
+            # mode it displayed crushed scores (observed top hit 0.09 for a
+            # 0.90 cosine) because e5 windows on this corpus span below
+            # _MIN_SEMANTIC_SPAN. Remap the window to the full 0..1 range:
+            # monotone linear in the semantic scores, so the ranking is
+            # unchanged; only the displayed relevance scale becomes honest.
+            # Degenerate (all-equal) windows display 1.0.
+            _sems = [r.semantic_score for r in fused]
+            if _sems:
+                _lo = min(_sems)
+                _hi = max(_sems)
+                _span = _hi - _lo
+                for r in fused:
+                    r.final_score = (
+                        (r.semantic_score - _lo) / _span if _span > 1e-12 else 1.0
+                    )
         elif mode == "keyword":
             for r in fused:
                 r.final_score = r.keyword_score
@@ -2027,7 +2043,15 @@ class UnifiedIndexService:
             def _norm_semantic(score: float) -> float:
                 return score / _hi if _hi > 0 else 0.0
 
-        # Map by chunk_id
+        # WP-A: map by doc_id, NOT chunk_id. A doc whose semantic best chunk
+        # differs from its keyword best chunk (the common case — keyword hits
+        # often land on a different chunk than the embedding-similar one)
+        # must combine BOTH evidence sources into one result. Chunk-keyed
+        # merging kept them as two entries, so the semantic-side hit carried
+        # semantic_score but lost keyword evidence (Retkoceri case: semantic
+        # #1 showed keyword_score=0, final below keyword-only noise) and the
+        # keyword-side hit showed semantic_score=0. Doc-level combining also
+        # matches search()'s step-5 doc_id dedup contract.
         results_map = {}
 
         # Helper: extract metadata from Qdrant payload
@@ -2043,11 +2067,21 @@ class UnifiedIndexService:
                 "retracted": payload.get("retracted"),
             }
 
-        # Process semantic
+        # Process semantic (one entry per doc; best chunk wins on collision)
         for r in semantic:
             chunk_id = r.payload.get("chunk_id", "")
-            results_map[chunk_id] = SearchResult(
-                doc_id=r.payload.get("doc_id", ""),
+            doc_id = r.payload.get("doc_id", "")
+            existing = results_map.get(doc_id)
+            if existing is not None:
+                # Keep the stronger semantic chunk for this doc.
+                if _norm_semantic(r.score) > existing.semantic_score:
+                    existing.semantic_score = _norm_semantic(r.score)
+                    existing.chunk_id = chunk_id
+                    if not existing.text:
+                        existing.text = r.payload.get("text", "")
+                continue
+            results_map[doc_id] = SearchResult(
+                doc_id=doc_id,
                 chunk_id=chunk_id,
                 file_path=r.payload.get("file_path", ""),
                 title=r.payload.get("title", ""),
@@ -2061,20 +2095,22 @@ class UnifiedIndexService:
                 **_meta(r.payload),
             )
 
-        # Process keyword
+        # Process keyword (raise the doc's existing entry or create one)
         for r in keyword:
             chunk_id = r.chunk_id
             norm_score = r.score / max_keyword if max_keyword > 0 else 0
 
-            if chunk_id in results_map:
-                # Merge
-                existing = results_map[chunk_id]
-                existing.keyword_score = norm_score
+            existing = results_map.get(r.doc_id)
+            if existing is not None:
+                # Merge: keep the best keyword chunk score per doc; the
+                # doc now has evidence on both backends.
+                if norm_score > existing.keyword_score:
+                    existing.keyword_score = norm_score
+                    if not existing.text:
+                        existing.text = r.text
                 existing.source = "hybrid"
-                if not existing.text:
-                    existing.text = r.text  # Tantivy has text; Qdrant payload does not
             else:
-                results_map[chunk_id] = SearchResult(
+                results_map[r.doc_id] = SearchResult(
                     doc_id=r.doc_id,
                     chunk_id=chunk_id,
                     file_path=r.file_path,

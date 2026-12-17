@@ -35,17 +35,24 @@ QDRANT_PAYLOAD = {
 
 
 def make_qdrant_result(chunk_id: str, score: float, **overrides) -> "SearchResult":
-    """Build a qdrant_manager.SearchResult (the Qdrant one, not the unified one)."""
+    """Build a qdrant_manager.SearchResult (the Qdrant one, not the unified one).
+
+    WP-A: doc_id defaults to a per-chunk value (each chunk is its own doc)
+    because _fuse_results now merges at DOC level; fixtures that test
+    same-doc merging must pass doc_id explicitly. Overrides win.
+    """
     from src.services.qdrant_manager import SearchResult as QdrantSearchResult
-    payload = dict(QDRANT_PAYLOAD, chunk_id=chunk_id, **overrides)
+    doc_id = overrides.pop("doc_id", f"doc_{chunk_id}")
+    payload = dict(QDRANT_PAYLOAD, doc_id=doc_id, chunk_id=chunk_id, **overrides)
     return QdrantSearchResult(point_id=chunk_id, score=score, payload=payload)
 
 
 def make_tantivy_result(chunk_id: str, score: float, **overrides) -> "TantivyResult":
-    """Build a keyword_search.TantivyResult."""
+    """Build a keyword_search.TantivyResult (see make_qdrant_result for doc_id)."""
     from src.services.keyword_search import TantivyResult
+    doc_id = overrides.pop("doc_id", f"doc_{chunk_id}")
     return TantivyResult(
-        uuid="u1", doc_id="doc_a", chunk_id=chunk_id,
+        uuid="u1", doc_id=doc_id, chunk_id=chunk_id,
         file_path="/papers/paper.pdf", title="Paper A",
         text="some content about machine learning",
         score=score, rank=1, **overrides,
@@ -177,13 +184,19 @@ class TestFuseResults:
         expected = 1.0 * 0.7 + 1.0 * 0.3
         assert r.final_score == pytest.approx(expected)
 
-    def test_hybrid_dedup_by_chunk_id(self):
-        """Same chunk_id from both backends produces one result."""
+    def test_hybrid_dedup_by_doc_id(self):
+        """WP-A: one result per DOC — the same doc hit in both backends on
+        different chunks produces a single hybrid entry (best kw chunk kept)."""
         svc = self._service()
         sem = [make_qdrant_result("chunk_0", 0.9)]
-        kw  = [make_tantivy_result("chunk_0", 7.0), make_tantivy_result("chunk_1", 3.0)]
+        kw  = [make_tantivy_result("chunk_0", 7.0, doc_id="doc_chunk_0"),
+               make_tantivy_result("chunk_1", 3.0, doc_id="doc_chunk_0")]
         fused = svc._fuse_results(sem, kw, 10)
-        assert len(fused) == 2  # chunk_0 (merged hybrid) + chunk_1 (keyword only)
+        assert len(fused) == 1  # one doc-level entry, not per-chunk
+        r = fused[0]
+        assert r.source == "hybrid"
+        assert r.semantic_score == pytest.approx(1.0)
+        assert r.keyword_score == pytest.approx(1.0)  # best kw chunk 7.0/7.0
 
     def test_top_k_respected(self):
         """Results are limited to top_k."""
