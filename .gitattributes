@@ -1,2 +1,29 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Auto-detect text files; NEW files default to LF on checkout.
+* text=auto eol=lf
+
+# Pin the pre-existing CRLF files (working-tree state as of 2026-12-17;
+# mixed-EOL project, see AGENTS.md). These check out as CRLF and commit
+# as LF (index normalization unchanged) -> zero churn on next checkout.
+.gitignore text eol=crlf
+.vscode/settings.json text eol=crlf
+LICENSE text eol=crlf
+benchmarks/results/after.json text eol=crlf
+benchmarks/results/after2.json text eol=crlf
+benchmarks/results/smoke.json text eol=crlf
+benchmarks/results/smoke2.json text eol=crlf
+benchmarks/results/smoke3.json text eol=crlf
+scripts/service_windows.py text eol=crlf
+src/gui/streamlit_app.py text eol=crlf
+src/services/__init__.py text eol=crlf
+src/services/document_extractor.py text eol=crlf
+src/services/keyword_search.py text eol=crlf
+src/services/sync_manager.py text eol=crlf
+src/worker/__init__.py text eol=crlf
+src/worker/worker_client.py text eol=crlf
+tests/test_bakeoff_sampling.py text eol=crlf
+tests/test_checkpoint.py text eol=crlf
+tests/test_durable_file_batching.py text eol=crlf
+tests/test_services.py text eol=crlf
+tests/test_streamlit_e2e.py text eol=crlf
+tests/test_sync_manager.py text eol=crlf
+umberto.cmd text eol=crlf

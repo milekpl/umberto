@@ -31,6 +31,9 @@ GPU-accelerated semantic document search application with keyword search fallbac
 
 ### Testing Requirements
 - Run `pytest tests/` for unit tests
+- Fast loop: `pytest -m "not slow" -q` — excludes the E2E suite
+  (`tests/test_incremental_indexing.py`, marked `e2e`+`slow`) and the two
+  real-rendering OCR tests in `tests/test_ocr_service.py` (marked `slow`)
 - E2E tests in `tests/test_incremental_indexing.py`
 
 ### CLI Search Commands (Agent-Facing)
@@ -69,9 +72,25 @@ GPU-accelerated semantic document search application with keyword search fallbac
   indexes are excluded by design.
 - Keyword-index orphan handling: prune removes keyword entries; full
   rebuild available via Collections tab → Rebuild keywords (long operation).
-- Line endings are MIXED per file: streamlit_app.py / keyword_search.py /
-  worker_client.py are CRLF; qdrant_manager.py / indexing_worker.py are LF.
-  Auto-detect EOL per file before scripted patches (never assume).
+- Line endings are MIXED per file, but PINNED in `.gitattributes` (2026-12-17):
+  default `* text=auto eol=lf` (new files check out LF); the pre-existing
+  CRLF files (streamlit_app.py, keyword_search.py, worker_client.py,
+  umberto.cmd, some tests/...) are pinned `text eol=crlf` so a fresh
+  checkout reproduces the current state exactly — zero churn. Still
+  auto-detect EOL per file before scripted patches (never assume); note
+  tests/test_gui.py is LF despite neighbouring tests being CRLF.
+- Post-rebuild verification checklist (after any re-index / model switch /
+  collection clear — standing policy since IMPROVEMENT_REPORT §6):
+  1. sidecar `num_docs` > 0 on next app open (Collections tab);
+  2. a known-good semantic query returns plausible hits;
+  3. a known doc resolves to a real existing path (`doc-pull`);
+  4. no phantom paths (e.g. stale Google_Drive locations) in top-50 results.
+- Log hygiene (2026-12-17): `data/logs/indexing_errors_*.json` is pruned to
+  the newest 20 (ERROR_LOG_KEEP in src/services/error_logger.py);
+  `data/worker_stderr.log` rotates to `.1` at 10 MB (_rotate_log_if_large
+  in src/worker/worker_client.py). Stale one-off logs (crash.log,
+  rebuild_keyword*.log) now live in data/logs/. data/whoosh (4.2 GB legacy
+  index) deleted 2026-12-17 — only read-compat shims remain in code.
 - Embedding-model change: the worker compares the sidecar's
   `embedding_model` (data/qdrant/collections/<name>/index_metadata.json)
   against the collection config at job start; on mismatch it clears the

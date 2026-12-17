@@ -148,6 +148,8 @@ def test_ocr_file_render_failure_is_captured():
 # ---------------------------------------------------------------- renderers
 
 
+@pytest.mark.slow  # real pdfium rendering
+
 def test_render_pdf_pages_uses_pdfium_grayscale():
     svc = make_service(dpi=72)
 
@@ -215,6 +217,8 @@ def test_render_djvu_pages_uses_djvu_rs():
 
 
 @pytest.mark.skipif(not Path(REAL_DJVU).exists(), reason="sample DJVU not present")
+@pytest.mark.slow  # real DJVu rendering
+
 def test_real_djvu_title_page_furniture():
     """End-to-end on a real scanned page, in a SUBPROCESS.
 

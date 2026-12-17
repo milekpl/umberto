@@ -27,6 +27,25 @@ _PROJECT_ROOT = _HERE.parents[2]  # src/worker -> src -> project_root
 
 _WORKER_SCRIPT = _HERE.parent / "indexing_worker.py"
 
+# worker_stderr.log grows unbounded across runs (append-mode spawn);
+# rotate it once it exceeds this cap, keeping a single .1 generation.
+WORKER_LOG_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _rotate_log_if_large(log_path, max_bytes=WORKER_LOG_MAX_BYTES):
+    """Rename an oversized log to <name>.1 (single generation, overwrite).
+
+    No-op when the log is missing or under the cap. Best-effort: never
+    raises into the spawn path.
+    """
+    try:
+        if not log_path.exists() or log_path.stat().st_size <= max_bytes:
+            return
+        rotated = log_path.with_name(log_path.name + ".1")
+        log_path.replace(rotated)  # overwrites any previous generation
+    except OSError:
+        pass
+
 from src.config import JOBS_FILE as _JOBS_FILE, STATUS_FILE as _STATUS_FILE, LOCK_FILE as _LOCK_FILE
 from src.config import APP_DATA_DIR as _DATA_DIR
 from src.utils.file_lock import file_lock
@@ -310,6 +329,7 @@ def ensure_worker_running() -> Optional[subprocess.Popen]:
         # CREATE_NO_WINDOW + DETACHED_PROCESS = no console flash + survives parent.
         log_path = _PROJECT_ROOT / "data" / "worker_stderr.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_log_if_large(log_path)
         kwargs["stderr"] = open(log_path, "a")
         CREATE_NO_WINDOW = 0x08000000
         DETACHED_PROCESS = 0x00000008

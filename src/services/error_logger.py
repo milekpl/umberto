@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_LOGS_DIR = str(_LOGS_DIR)
 
+# Retention cap for per-run error dumps in data/logs/ (log hygiene:
+# indexing_errors_*.json previously accumulated without bound).
+ERROR_LOG_KEEP = 20
+
 
 class ErrorLogger:
     """
@@ -254,6 +258,18 @@ class ErrorLogger:
         # Write to file
         with open(filepath, "w", encoding="utf-8") as f:
             json.dump(error_data, f, indent=2, ensure_ascii=False)
+
+        # Retention: keep only the newest ERROR_LOG_KEEP dumps.
+        try:
+            dumps = sorted(
+                self.log_dir.glob("indexing_errors_*.json"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old in dumps[ERROR_LOG_KEEP:]:
+                old.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Failed to prune old error dumps", exc_info=True)
 
         logger.info(f"Saved {len(self.errors)} errors to {filepath}")
         return str(filepath)

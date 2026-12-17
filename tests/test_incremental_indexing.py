@@ -19,6 +19,10 @@ from pathlib import Path
 from typing import List
 from unittest.mock import patch, MagicMock
 
+# E2E suite: real extraction/indexing pipeline with temp collections.
+# Excluded from the fast loop via `pytest -m "not slow"`.
+pytestmark = [pytest.mark.e2e, pytest.mark.slow]
+
 try:
     import qdrant_client  # noqa: F401
 except ImportError:
