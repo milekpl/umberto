@@ -84,8 +84,9 @@ GPU-accelerated semantic document search application with keyword search fallbac
   DETACHED_PROCESS, stderr → data/worker_stderr.log), the job queue is a
   file-locked JSON file, and the worker auto-resumes checkpoints at
   startup — so an SCM host adds nothing unique. This machine's
-  registration is stale (STOPPED, exit 1077); remove it elevated:
-  `python scripts/service_windows.py remove`. The script stays in git as
-  a headless-server escape hatch; for boot-time indexing prefer Task
-  Scheduler (runs as the user, no SCM staleness, no pywin32).
+  registration was removed 2026-12-17 (verified: 1060). The script stays
+  in git as a headless-server escape hatch; `install_windows.ps1` now
+  registers a Task Scheduler ONLOGON task by default and the legacy
+  service only via the `-PreferService` switch (Task Scheduler runs as
+  the user — no SCM staleness, no pywin32).
 -->
