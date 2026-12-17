@@ -190,6 +190,39 @@ python -m src.cli.commands doc-pull --doc-id doc_abc123 --json
 | `--json` | JSON output for agents |
 | `--collection NAME` | Collection to search (default: umberto) |
 
+### Text Extraction (OCR-capable)
+
+Extract plain text from any supported document. Scanned PDFs/DJVUs are OCR'd
+automatically (same detection the indexer uses). Output defaults to
+`<stem>.txt` next to the input file (UTF-8).
+
+```bash
+# Extract text from a PDF (scans are OCR'd automatically)
+python -m src.cli.commands extract "path/to/book.pdf"
+
+# Custom output path + higher OCR resolution
+python -m src.cli.commands extract "path/to/scan.pdf" -o out.txt --dpi 300
+
+# Machine-readable summary for agents
+python -m src.cli.commands extract "path/to/doc.docx" --json
+
+# Always OCR / never fall back to OCR
+python -m src.cli.commands extract "path/to/scan.pdf" --force-ocr
+python -m src.cli.commands extract "path/to/doc.pdf" --no-ocr
+```
+
+| Extraction Option | Description |
+|---------------|-------------|
+| `-o`, `--output PATH` | Output path (default: `<stem>.txt` next to the input) |
+| `--force-ocr` | Skip the text layer and always OCR |
+| `--no-ocr` | Never fall back to OCR |
+| `--dpi N` | OCR render resolution (default: 200) |
+| `--max-pages N` | Maximum pages to OCR (default: 600) |
+| `--json` | JSON summary for agents |
+
+Supported inputs: PDF, DOCX, DOCM, EPUB, ODT, ODS, ODP, DJVU, TXT, MD, RST, HTML.
+OCR runs the Pleias engine locally — a 280-page scan takes roughly 2–3 minutes.
+
 ### WSL2 Wrapper
 
 From WSL2, use the `./umberto` script (converts paths and invokes Windows Python):
@@ -198,6 +231,7 @@ From WSL2, use the `./umberto` script (converts paths and invokes Windows Python
 ./umberto search "quantum computing" --json
 ./umberto list --json
 ./umberto doc-get --doc-id doc_abc123
+./umberto extract "path/to/scan.pdf"
 ```
 
 ## Web UI (Streamlit)
