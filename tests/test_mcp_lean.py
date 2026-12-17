@@ -141,3 +141,51 @@ class TestLaunchReliability:
         assert rc == 1
         err = capsys.readouterr().err
         assert "umberto.cmd" in err
+
+# ---------------------------------------------------------------------------
+# Heavy-import preload (Windows stdio LoadLibraryExW deadlock workaround)
+# ---------------------------------------------------------------------------
+
+class TestHeavyImportPreload:
+    def test_main_preloads_before_create_app(self, monkeypatch):
+        """Preload must run BEFORE app.run() — that ordering is the fix."""
+        import src.mcp.server as server
+
+        events = []
+        monkeypatch.setattr(server, "_require_fastmcp", lambda: True)
+        monkeypatch.setattr(server, "_preload_heavy_imports",
+                            lambda: events.append("preload"))
+        fake_app = MagicMock()
+        monkeypatch.setattr(
+            server, "create_app",
+            lambda: (events.append("create_app"), fake_app)[1],
+        )
+
+        server.main()
+
+        fake_app.run.assert_called_once_with(transport="stdio")
+        assert events == ["preload", "create_app"]
+
+    def test_preload_survives_missing_module(self, monkeypatch):
+        """A broken dependency must not raise out of the preload."""
+        import builtins
+
+        import src.mcp.server as server
+
+        real_import = builtins.__import__
+        attempted = []
+
+        def fake_import(name, *args, **kwargs):
+            if name == "time":  # let the timing helper stay real
+                return real_import(name, *args, **kwargs)
+            attempted.append(name)
+            if name == "tantivy":
+                raise ImportError("simulated missing module")
+            return MagicMock(name=name)
+
+        monkeypatch.setattr(builtins, "__import__", fake_import)
+
+        server._preload_heavy_imports()  # must not raise
+
+        assert attempted == ["qdrant_client", "tantivy", "torch",
+                             "sentence_transformers"]

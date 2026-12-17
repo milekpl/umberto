@@ -648,10 +648,53 @@ def _require_fastmcp() -> bool:
     return True
 
 
+def _preload_heavy_imports() -> None:
+    """Eagerly import the service's heavy dependency graph BEFORE the
+    event loop starts.
+
+    On Windows, loading the large native DLL chains pulled in by
+    numpy/torch (numpy.libs' bundled OpenBLAS + renamed MSVC runtime,
+    torch's lib/*.dll) from inside a *running* stdio MCP server
+    deadlocks in LoadLibraryExW: the first tool call that triggers
+    ``import numpy`` hangs forever (reproduced 100%; stdlib .pyds are
+    unaffected, and the same imports performed before ``app.run()`` —
+    or under the HTTP transport — are unaffected). Pre-importing the
+    graph at startup moves every LoadLibraryExW ahead of the loop, so
+    tool-time service construction only hits sys.modules cache hits.
+
+    Guarded: a missing/broken dependency must not keep the server from
+    starting — the affected tool call surfaces the real error later.
+    """
+    import time as _time
+
+    t0 = _time.time()
+    loaded: List[str] = []
+    failed: List[tuple] = []
+    for mod in ("qdrant_client", "tantivy", "torch", "sentence_transformers"):
+        try:
+            __import__(mod)
+            loaded.append(mod)
+        except Exception as e:  # pragma: no cover — environment-dependent
+            failed.append((mod, e))
+    if loaded:
+        logger.info(
+            "Preloaded heavy imports (%s) in %.1fs",
+            ", ".join(loaded),
+            _time.time() - t0,
+        )
+    for mod, e in failed:
+        logger.warning(
+            "Heavy-import preload of %s failed: %r (will surface on first use)",
+            mod,
+            e,
+        )
+
+
 def main():
     """Stdio transport entry point."""
     if not _require_fastmcp():
         raise SystemExit(1)
+    _preload_heavy_imports()
     app = create_app()
     app.run(transport="stdio")
 
@@ -668,6 +711,7 @@ def main_http():
     # parameter of this parser.
     args, _ = parser.parse_known_args()
 
+    _preload_heavy_imports()
     app = create_app()
     app.settings.host = args.host
     app.settings.port = args.port
