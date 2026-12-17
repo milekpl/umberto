@@ -8,8 +8,10 @@ A local document search application with dual-index architecture: vector embeddi
 
 - **Hybrid Search**: Semantic (vector) + BM25 keyword fusion with configurable weights
 - **GPU-Accelerated**: NVIDIA CUDA support with automatic CPU fallback
-- **Cross-Lingual**: English, Polish, and 50+ languages (paraphrase-multilingual-MiniLM)
-- **Multi-Format**: PDF, DOCX, EPUB, ODT, DJVU, TXT, MD, HTML
+- **Cross-Lingual**: English, Polish, and 50+ languages (multilingual-e5-small; swappable)
+- **Multi-Format**: PDF, DOCX, DOCM, EPUB, ODT, ODS, ODP, DJVU, TXT, MD, RST, HTML
+- **OCR for Scans**: scanned PDFs/DJVUs are OCR'd automatically with a local engine (Pleias) — no cloud
+- **Duplicate-Aware**: identical copies across your library are detected and reportable (`dupes`)
 - **Persistent Storage**: Qdrant vector DB + Tantivy full-text index on disk
 - **Durable Indexing**: Checkpoint-based batch indexing with resume
 - **Agent-Friendly CLI**: JSON output for AI agent integration
@@ -69,7 +71,8 @@ Choose one:
 docker run -d --name qdrant -p 6333:6333 -p 6334:6334 \
   -v qdrant_storage:/qdrant/storage qdrant/qdrant:v1.16.3
 
-# Option B: All services via Docker Compose (Qdrant + worker + Streamlit UI)
+# Option B: All services via Docker Compose
+# (Qdrant + worker + Streamlit UI + MCP HTTP server on 127.0.0.1:8765)
 docker compose up -d
 ```
 
@@ -116,6 +119,15 @@ python -m src.cli.commands rebuild-keyword
 # Remove duplicate chunks
 python -m src.cli.commands deduplicate
 
+# Remove pointers to files that no longer exist on disk
+python -m src.cli.commands prune
+
+# Clear durable indexing checkpoints
+python -m src.cli.commands checkpoint --clear
+
+# Index a peer-review corpus (directory-per-article with metadata.json)
+python -m src.cli.commands index-corpus --corpus-dir "C:\path\to\corpus"
+
 # Health check
 python -m src.cli.commands health
 ```
@@ -130,6 +142,8 @@ python -m src.cli.commands health
 | `--batch-size` | Documents per batch (default: 50) |
 | `--commit-every` | Checkpoint every N docs (default: 50) |
 | `--commit-every-seconds` | Checkpoint every N secs (default: 60) |
+| `--prune` | Remove chunks for files no longer on disk (no indexing) |
+| `--sync-tantivy` / `--no-sync-tantivy` | Full Tantivy resync after indexing (off by default) |
 | `--verbose` | Enable verbose logging |
 
 ### Background Worker / Services
@@ -180,13 +194,18 @@ python -m src.cli.commands doc-get --doc-id doc_abc123 --json
 
 # Get original file path by document ID
 python -m src.cli.commands doc-pull --doc-id doc_abc123 --json
+
+# Report duplicate documents (identical extracted text across copies)
+python -m src.cli.commands dupes --json
 ```
 
 | Search Option | Description |
 |---------------|-------------|
 | `--keyword-only`, `-k` | BM25 only (fast, skips embedding model) |
+| `--mode {hybrid,semantic,keyword}` | Search mode (default: hybrid) |
 | `--top-k N` | Max results (default: 10) |
 | `--offset N` | Pagination offset |
+| `--filter '{"journal_abbrev": "sensors"}'` | JSON metadata filter (doi, journal, authors, year…) |
 | `--json` | JSON output for agents |
 | `--collection NAME` | Collection to search (default: umberto) |
 
@@ -392,9 +411,13 @@ OS config dir (roaming on Windows): `%APPDATA%/Umberto/settings.json`
 ```
 
 ### Default Embedding Model
-`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384 dims, 50+ languages)
+`intfloat/multilingual-e5-small` (384 dims, multilingual) — chosen by an
+internal embedding bake-off (MRR 0.825 vs 0.188 for the previous MiniLM
+default; see `docs/embedding_bakeoff_report.md`). E5's required
+`query:`/`passage:` input prefixes are applied automatically.
 
 Alternatives configurable via `IndexConfig.embedding_model`:
+- `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` (384d, 50+ languages, lightweight)
 - `BAAI/bge-m3` (1024d, best quality, 4GB+ VRAM)
 - `BAAI/bge-small-en-v1.5` (384d, fast, 2GB+ VRAM)
 - `intfloat/multilingual-e5-large` (1024d, multilingual)
@@ -407,6 +430,9 @@ $APP_DATA_DIR/
 ├── qdrant/                     # Qdrant vector storage
 ├── tantivy/{collection}/       # Tantivy full-text indices
 ├── .checkpoints/               # Indexing checkpoints
+├── indexing_jobs.json          # Worker job queue
+├── worker_status.json          # Live worker progress
+├── .worker.lock                # Worker PID lock (single instance)
 ├── logs/                       # Error logs
 └── settings.json               # User settings
 ```
@@ -473,19 +499,26 @@ curl http://127.0.0.1:6333/health
 ### Out of Memory
 Use a smaller embedding model or reduce batch size via `IndexConfig.embedding_batch_size`.
 
+On Windows, large OCR/indexing runs can instead hit commit exhaustion
+(`WinError 1455`, "The paging file is too small") even with free RAM: free
+up C: space or raise the pagefile so the commit limit can grow.
+
 ## Project Structure
 
 ```
 umberto/
 ├── src/
 │   ├── cli/
-│   │   ├── commands.py          # Indexing CLI commands
-│   │   └── search_commands.py   # Search/retrieval CLI commands (agent-facing)
+│   │   ├── commands.py          # Indexing CLI commands (+ subcommand registry)
+│   │   ├── search_commands.py   # Search/retrieval CLI commands (agent-facing)
+│   │   ├── manage_commands.py   # doctor/status/collections/backup/restore/logs
+│   │   └── extract_commands.py  # extract: document → plain text (OCR fallback)
 │   ├── services/
 │   │   ├── index_service.py     # Unified indexing + search orchestrator
 │   │   ├── qdrant_manager.py    # Qdrant vector DB
 │   │   ├── keyword_search.py    # Tantivy BM25 full-text search
 │   │   ├── document_extractor.py# PDF/DOCX/EPUB text extraction
+│   │   ├── ocr_service.py       # Pleias OCR fallback for scanned PDFs/DJVUs
 │   │   ├── collection_manager.py# Collection CRUD
 │   │   ├── checkpoint_manager.py# Durable indexing checkpoints
 │   │   ├── sync_manager.py      # Qdrant ↔ Tantivy sync
@@ -496,7 +529,7 @@ umberto/
 │   │   └── __main__.py          # python -m src.mcp entry point
 │   ├── models/                  # Data models (dataclasses)
 │   ├── worker/                  # Background indexing worker
-│   ├── utils/                   # Utilities (file locking)
+│   ├── utils/                   # Utilities (file locking, fs helpers)
 │   ├── config.py                # Central configuration
 │   └── gui/                     # Streamlit web UI
 ├── tests/
@@ -504,8 +537,6 @@ umberto/
 │   ├── test_services.py         # Service layer tests
 │   ├── test_incremental_indexing.py # E2E durability tests
 │   └── ...                      # Other test files
-├── configs/
-│   └── default_config.json      # Legacy config (not used by main code)
 ├── start_qdrant_docker.bat      # Docker launcher
 ├── umberto                      # WSL2 CLI wrapper
 ├── requirements.txt
@@ -522,6 +553,7 @@ MIT License - see LICENSE file.
 - [Tantivy](https://github.com/quickwit-oss/tantivy) for Rust-based BM25 search
 - [Sentence-Transformers](https://sbert.net/) for cross-lingual embeddings
 - [pdf_oxide](https://github.com/quickwit-oss/pdf_oxide) for fast PDF extraction
+- [Pleias-OCR](https://huggingface.co/PleIAs/Pleias-OCR) for local OCR of scanned documents
 
 ---
 
