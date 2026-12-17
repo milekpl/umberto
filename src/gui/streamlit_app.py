@@ -243,6 +243,8 @@ _I18N_PL: dict[str, str] = {
     "Delete {n} redundant copies": "Usuń {n} zbędne kopie",
     "Deleted {deleted} redundant copies ({failed} failed).": "Usunięto {deleted} zbędnych kopii ({failed} nie powiodło się).",
     "Nothing deleted ({failed} failed).": "Nic nie usunięto ({failed} nie powiodło się).",
+    "Orphaned file records": "Osierocione rekordy plików",
+    "Documents whose files were deleted from disk (e.g. removed in Zotero) but whose chunks are still indexed. Pruning removes the stale records; content that survives via a live file with the same name is kept.": "Dokumenty, których pliki usunięto z dysku (np. w Zotero), ale których fragmenty nadal są w indeksie. Usuwanie rekordów usuwa nieaktualne wpisy; treść, która przetrwa dzięki żywemu plikowi o tej samej nazwie, zostaje.",
     "Enter your search query...": "Wpisz zapytanie...",
     "Search Mode": "Tryb wyszukiwania",
     "Hybrid (Recommended)": "Hybrydowe (zalecane)",
@@ -1773,6 +1775,22 @@ with tab_dupes:
                                 _t("Nothing deleted ({failed} failed).", failed=_dupes_failed),
                             )
                         st.rerun()
+
+    st.divider()
+    st.subheader(_t("Orphaned file records"))
+    st.caption(
+        _t("Documents whose files were deleted from disk (e.g. removed in Zotero) but whose chunks "
+           "are still indexed. Pruning removes the stale records; content that survives via a live "
+           "file with the same name is kept.")
+    )
+    if st.button(_t("Prune orphans (dry run)"), key="dupes_prune_dry"):
+        with st.spinner(_t("Scanning\u2026")):
+            _pr = _run_prune(selected_collection, dry_run=True)
+        _show_prune_result(_pr)
+    if st.button(_t("Prune orphans (execute)"), key="dupes_prune_exec", type="secondary"):
+        with st.spinner(_t("Scanning\u2026")):
+            _pr = _run_prune(selected_collection, dry_run=False)
+        _show_prune_result(_pr)
 
 # ---------------------------------------------------------------------------
 # Settings Tab
