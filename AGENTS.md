@@ -12,6 +12,7 @@ GPU-accelerated semantic document search application with keyword search fallbac
 | `docker-compose.yml` | Docker Compose for Qdrant + worker + Streamlit |
 | `start_qdrant_docker.bat` | Docker Compose launcher |
 | `umberto` | WSL2 CLI wrapper script |
+| `umberto.cmd` | Windows CLI wrapper (cmd/PowerShell, no WSL; same subcommands, sets PYTHONIOENCODING=utf-8) |
 
 ## Subdirectories
 | Directory | Purpose |
