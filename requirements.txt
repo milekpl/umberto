@@ -17,6 +17,9 @@ tantivy>=0.22.0  # Fast Rust-based search, pure Python wheels
 # === Document Extraction ===
 # PDF: uses pdf_oxide (Rust-based, no external tools required)
 pdf_oxide>=0.3.0
+# Scanned-PDF detection (pypdf) + coordinate-based fallback reconstruction (pdfplumber)
+pypdf>=4.0.0
+pdfplumber>=0.11.0
 python-docx>=1.1.0
 ebooklib>=0.18.0
 odfpy>=1.4.0

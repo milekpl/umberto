@@ -5,7 +5,8 @@ Extracts text from various document formats with no external services
 or binary tools required for most formats.
 
 Supported formats:
-- PDF: pdf_oxide (Rust-based, no external tools required)
+- PDF: pdf_oxide (Rust-based, no external tools required); scanned PDFs
+  with a messy pre-OCR text layer are re-extracted via Pleias-OCR
 - DOCX: python-docx
 - EPUB: ebooklib
 - ODT: odfpy
@@ -30,6 +31,83 @@ logger = logging.getLogger(__name__)
 # R21: hard cap on file size — huge files used to be read fully into memory
 # (e.g. a 2 GB .txt) before any extraction attempt.
 MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024  # 100 MB
+
+# --- Scanned-PDF text-layer rescue (JSTOR class) -------------------------
+# pdf_oxide reads a PDF's pre-existing text layer but assembles lines in raw
+# content-stream order. JSTOR-style scans carry an OCR layer with stray
+# fragment lines that then interleave across the page (Chemero 2000: 23/24
+# pages corrupted, quotes unreliable). Detect scans by pixel evidence and
+# re-extract from the image instead: Pleias-OCR (quality-first, also fixes
+# word-level errors in the old layer), pdfplumber as cheap fallback.
+
+_SCAN_SAMPLE_PAGES = 3
+_SCAN_MIN_PIXELS = 400_000
+_SCAN_RASTER_FILTERS = ("DCTDecode", "JPXDecode", "CCITTFaxDecode", "JBIG2Decode")
+
+
+def _iter_image_xobjects(resources, depth=0):
+    """Yield image XObjects, recursing into Form XObjects.
+
+    JSTOR wraps page scans in Form XObjects, so a top-level-only walk
+    misses them entirely (the original detector misclassified Chemero).
+    """
+    if depth > 3 or resources is None:
+        return
+    try:
+        resources = (resources.get_object()
+                     if hasattr(resources, "get_object") else resources)
+        xobjects = resources.get("/XObject")
+        if xobjects is None:
+            return
+        xobjects = xobjects.get_object()
+        for key in xobjects:
+            try:
+                obj = xobjects[key].get_object()
+            except Exception:
+                continue
+            subtype = obj.get("/Subtype")
+            if subtype == "/Image":
+                yield obj
+            elif subtype == "/Form":
+                yield from _iter_image_xobjects(obj.get("/Resources"), depth + 1)
+    except Exception:
+        return
+
+
+def pdf_looks_scanned(file_path: str) -> bool:
+    """True when sampled pages carry a large raster image (a page scan).
+
+    Cheap pixel-evidence check, no rendering. Requires >=2 scanned pages
+    (or every page of a <=2-page doc) so native PDFs containing a single
+    large figure plate keep the fast pdf_oxide path. Any error means
+    False — fail open to the normal extractor.
+    """
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return False
+    try:
+        reader = PdfReader(file_path)
+        if reader.is_encrypted:
+            return False
+        checked = scanned = 0
+        for i in range(min(_SCAN_SAMPLE_PAGES, len(reader.pages))):
+            checked += 1
+            try:
+                page = reader.pages[i]
+                for img in _iter_image_xobjects(page.get("/Resources")):
+                    w = int(img.get("/Width", 0) or 0)
+                    h = int(img.get("/Height", 0) or 0)
+                    filt = str(img.get("/Filter") or "")
+                    if (w * h >= _SCAN_MIN_PIXELS
+                            and any(f in filt for f in _SCAN_RASTER_FILTERS)):
+                        scanned += 1
+                        break
+            except Exception:
+                continue
+        return scanned >= 2 or (scanned >= 1 and checked <= 2)
+    except Exception:
+        return False
 
 
 @dataclass
@@ -134,6 +212,12 @@ class PDFExtractor(BaseExtractor):
                 if page_text:
                     pages.append(page_text)
             text = "\n\n".join(pages)
+            if text.strip() and pdf_looks_scanned(file_path):
+                rescued = self._rescue_scanned(file_path, page_count)
+                if rescued is not None:
+                    return rescued
+                logger.warning("Scan detected but rescue failed; keeping "
+                               "pdf_oxide text for %s", file_path)
             return ExtractedDocument(
                 file_path=file_path,
                 title=Path(file_path).stem,
@@ -150,6 +234,46 @@ class PDFExtractor(BaseExtractor):
                 success=False,
                 error=str(e),
             )
+
+    def _rescue_scanned(self, file_path: str,
+                        page_count: int) -> Optional[ExtractedDocument]:
+        """Re-extract a scanned PDF whose pre-OCR text layer pdf_oxide mangles.
+
+        Pleias-OCR from rendered pixels first (quality-first: also fixes
+        word-level errors in JSTOR's 2010-vintage layer); pdfplumber's
+        coordinate-based reconstruction of the existing layer as fallback.
+        Returns None when both fail so the caller keeps the pdf_oxide text.
+        """
+        title = Path(file_path).stem
+        base_meta = {"format": "pdf", "page_count": page_count}
+        try:
+            from .ocr_service import OcrService
+            result = OcrService().ocr_file(file_path)
+            if getattr(result, "success", False) and len((result.text or "").strip()) > 200:
+                meta = dict(base_meta)
+                meta.update(result.metadata or {})
+                meta["extraction_method"] = "pleias_ocr"
+                logger.info("Scanned PDF re-extracted via Pleias-OCR: %s (%s pages)",
+                            file_path, result.pages_ocr)
+                return ExtractedDocument(file_path=file_path, title=title,
+                                         text=result.text, metadata=meta,
+                                         success=True)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("Pleias re-OCR failed for %s: %r", file_path, e)
+        try:
+            import pdfplumber
+            with pdfplumber.open(file_path) as pdf:
+                text = "\n\n".join((p.extract_text() or "") for p in pdf.pages)
+            if text.strip():
+                meta = dict(base_meta)
+                meta["extraction_method"] = "pdfplumber"
+                logger.info("Scanned PDF re-extracted via pdfplumber: %s", file_path)
+                return ExtractedDocument(file_path=file_path, title=title,
+                                         text=text, metadata=meta,
+                                         success=True)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("pdfplumber fallback failed for %s: %r", file_path, e)
+        return None
 
 
 class DOCXExtractor(BaseExtractor):
