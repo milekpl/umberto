@@ -43,6 +43,11 @@ OCR_TRIGGER_SUBSTRINGS = ("no text layer", "ocr required", "no content extracted
 #: extractor limit — pdfium/djvu-rs stream large scans fine).
 OCR_ONLY_EXTS = {".pdf", ".djvu", ".djv"}
 
+#: Serializes pdfium native calls across extraction threads. Concurrent
+#: rendering crashed pdfium.dll natively (WER c0000409 stack-cookie
+#: fastfail + 0x80000003 breakpoint, 2026-12-18); Python-side work stays parallel.
+_PDFIUM_LOCK = threading.Lock()
+
 
 @dataclass
 class OcrResult:
@@ -178,16 +183,25 @@ class OcrService:
     # --------------------------------------------------------- rendering
 
     def _render_pdf_pages(self, path: str) -> Iterator[np.ndarray]:
-        """Yield grayscale page bitmaps (pdfium streams huge scans fine)."""
+        """Yield grayscale page bitmaps (pdfium streams huge scans fine).
+
+        Every pdfium native call (open/len/render/close) runs under
+        ``_PDFIUM_LOCK``: concurrent rendering from multiple extraction
+        threads crashed pdfium.dll natively (WER c0000409, 2026-12-18).
+        """
         import pypdfium2 as pdfium
 
-        pdf = pdfium.PdfDocument(path)
+        with _PDFIUM_LOCK:
+            pdf = pdfium.PdfDocument(path)
+            n_pages = min(len(pdf), self.max_pages)
         try:
-            for i in range(min(len(pdf), self.max_pages)):
-                pil = pdf[i].render(scale=self.dpi / 72).to_pil()
+            for i in range(n_pages):
+                with _PDFIUM_LOCK:
+                    pil = pdf[i].render(scale=self.dpi / 72).to_pil()
                 yield np.array(pil.convert("L"))
         finally:
-            pdf.close()
+            with _PDFIUM_LOCK:
+                pdf.close()
 
     def _render_djvu_pages(self, path: str) -> Iterator[np.ndarray]:
         import djvu_rs

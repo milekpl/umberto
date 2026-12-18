@@ -184,6 +184,119 @@ def test_render_pdf_pages_uses_pdfium_grayscale():
     assert arrs[0].dtype == np.uint8
 
 
+def test_render_pdf_pages_serializes_pdfium_native_calls():
+    """pdfium native calls must not overlap across threads.
+
+    WER 2026-12-18: the overnight index run died with c0000409
+    (stack-cookie fastfail) inside pdfium.dll while 4 extraction threads
+    rendered concurrently. _render_pdf_pages must serialize every native
+    section (open/len/render/close) behind a module-level lock.
+    """
+    import threading
+    import time
+
+    svc = make_service(dpi=72)
+    events = []
+    ev_lock = threading.Lock()
+
+    def record(kind):
+        with ev_lock:
+            events.append(kind)
+
+    class FakeBitmap:
+        def to_pil(self):
+            from PIL import Image
+
+            return Image.new("RGB", (10, 20), "white")
+
+    class FakePage:
+        def render(self, scale):
+            record("native_begin")
+            time.sleep(0.05)  # widen the race window if the lock is missing
+            record("native_end")
+            return FakeBitmap()
+
+    class FakePdf:
+        def __init__(self, path):
+            record("native_begin")
+            time.sleep(0.05)
+            record("native_end")
+            self.n = 2
+
+        def __len__(self):
+            record("native_begin")
+            time.sleep(0.01)
+            record("native_end")
+            return self.n
+
+        def __getitem__(self, i):
+            return FakePage()
+
+        def close(self):
+            record("native_begin")
+            time.sleep(0.01)
+            record("native_end")
+
+    with patch("pypdfium2.PdfDocument", FakePdf):
+        threads = [
+            threading.Thread(target=lambda p=p: list(svc._render_pdf_pages(p)))
+            for p in ("a.pdf", "b.pdf", "c.pdf")
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=60)
+        assert all(not t.is_alive() for t in threads)
+
+    depth = 0
+    for kind in events:
+        if kind == "native_begin":
+            depth += 1
+            assert depth == 1, f"overlapping pdfium native calls: {events}"
+        else:
+            depth -= 1
+            assert depth >= 0
+    assert depth == 0
+    # 3 docs x (open + len + 2 renders + close) = 15 native sections
+    assert events.count("native_begin") == 15
+
+
+def test_render_pdf_pages_closes_on_early_abandonment():
+    """Abandoning the generator mid-iteration must still close the document
+    (no leaked pdfium handle, no deadlock on the module lock)."""
+    svc = make_service(dpi=72)
+    closed = []
+
+    class FakeBitmap:
+        def to_pil(self):
+            from PIL import Image
+
+            return Image.new("RGB", (4, 4), "white")
+
+    class FakePage:
+        def render(self, scale):
+            return FakeBitmap()
+
+    class FakePdf:
+        def __init__(self, path):
+            pass
+
+        def __len__(self):
+            return 5
+
+        def __getitem__(self, i):
+            return FakePage()
+
+        def close(self):
+            closed.append(True)
+
+    with patch("pypdfium2.PdfDocument", FakePdf):
+        gen = svc._render_pdf_pages("big.pdf")
+        next(gen)
+        gen.close()  # simulate abandonment
+    assert closed == [True]
+
+
 def test_render_djvu_pages_uses_djvu_rs():
     import djvu_rs
 
