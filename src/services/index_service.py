@@ -1545,7 +1545,9 @@ class UnifiedIndexService:
     # Parallel extraction worker count. PDF/text extraction releases the GIL
     # (pdf_oxide is Rust), so a small thread pool overlaps I/O-bound and
     # native extraction across files. Measured ~3.3x on 4 real PDFs.
-    EXTRACT_MAX_WORKERS = 8
+    # Overridable via UMBERTO_EXTRACT_WORKERS for memory-constrained
+    # machines: each worker holds rendered pages + chunk buffers of one file.
+    EXTRACT_MAX_WORKERS = int(os.environ.get("UMBERTO_EXTRACT_WORKERS", "8"))
 
     def _extract_one_file(self, file_path: str):
         """
