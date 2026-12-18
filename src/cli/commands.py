@@ -52,6 +52,23 @@ def get_supported_files(input_dir: str) -> list:
     return [str(f) for f in files]
 
 
+def _wire_collection_schema(config, collection_name: str) -> None:
+    """Apply a collection's metadata schema + sidecar pattern to *config*.
+
+    Best-effort: a missing collection or broken lookup must not fail indexing.
+    """
+    try:
+        from src.services.collection_manager import CollectionManager as _CM
+        _col = _CM().get_collection(collection_name)
+        if _col:
+            if getattr(_col, "metadata_schema", None):
+                config.metadata_schema = list(_col.metadata_schema)
+            if getattr(_col, "sidecar_pattern", ""):
+                config.sidecar_pattern = _col.sidecar_pattern
+    except Exception:
+        pass  # schema is best-effort; indexing must not fail without it
+
+
 def cmd_index(args) -> int:
     """Execute the index command."""
     print("Umberto Durable Indexer v1.0")
@@ -77,16 +94,7 @@ def cmd_index(args) -> int:
         config.qdrant_connection_mode = "docker"
         config.skip_embedding = False  # Need embeddings for indexing
         # Per-collection metadata schema + sidecar pattern (configured in the GUI).
-        try:
-            from src.models.collection import CollectionManager as _CM
-            _col = _CM().get_collection(collection_name)
-            if _col:
-                if getattr(_col, "metadata_schema", None):
-                    config.metadata_schema = list(_col.metadata_schema)
-                if getattr(_col, "sidecar_pattern", ""):
-                    config.sidecar_pattern = _col.sidecar_pattern
-        except Exception:
-            pass  # schema is best-effort; indexing must not fail without it
+        _wire_collection_schema(config, collection_name)
         index_service = UnifiedIndexService(config)
 
         # Get files to index
