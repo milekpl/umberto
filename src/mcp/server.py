@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -83,6 +84,12 @@ def _resolve_file_path(file_path: str) -> str:
 class AppContext:
     """Shared state across tool calls."""
     services: Dict[str, Any] = field(default_factory=dict)
+    # Guards ctx.services against concurrent construction: the warmup
+    # thread and event-loop tool calls can race on the same collection,
+    # and construction loads the embedding model — it must happen once.
+    lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    warmup_state: str = "pending"   # pending | done | failed
+    warmup_error: Optional[str] = None
 
 
 def _get_service(collection: str, ctx: AppContext):
@@ -98,24 +105,65 @@ def _get_service(collection: str, ctx: AppContext):
     """
     from src.services.index_service import UnifiedIndexService, IndexConfig
 
-    if collection in ctx.services:
-        return ctx.services[collection]
+    with ctx.lock:
+        if collection in ctx.services:
+            return ctx.services[collection]
 
-    config = IndexConfig()
-    config.collection_name = collection
-    config.qdrant_connection_mode = "docker"
-    config.read_only = True         # search-only consumer — never indexes
-    config.skip_embedding = False   # semantic search needs the embedding model
+        config = IndexConfig()
+        config.collection_name = collection
+        config.qdrant_connection_mode = "docker"
+        config.read_only = True         # search-only consumer — never indexes
+        config.skip_embedding = False   # semantic search needs the embedding model
 
-    svc = UnifiedIndexService(config)
-    ctx.services[collection] = svc
-    return svc
+        svc = UnifiedIndexService(config)
+        ctx.services[collection] = svc
+        return svc
+
+
+def _default_collections() -> List[str]:
+    """Collections to pre-build during warmup: Zotero if present, else none.
+
+    Warming every collection would load one embedding model per collection
+    at startup; the others stay lazy (first search pays the build cost).
+    """
+    try:
+        from src.services.collection_manager import CollectionManager
+        names = CollectionManager().get_collections_list()
+    except Exception:
+        return []
+    return ["Zotero"] if "Zotero" in names else []
+
+
+def _warmup_worker(ctx: AppContext,
+                   collections: Optional[List[str]] = None) -> None:
+    """Background warmup for the persistent HTTP server.
+
+    Preloads the heavy import graph, then pre-builds the default
+    collection's service (embedding model included) so the first tool
+    call is fast. Runs on its own thread: the event loop stays free to
+    serve, and the HTTP transport has no stdio-pipe DLL deadlock (the
+    LoadLibraryExW hang only reproduces under stdio). Failures are
+    recorded, never raised — lazy _get_service retries on demand.
+    """
+    try:
+        _preload_heavy_imports()
+        for name in (collections if collections is not None
+                     else _default_collections()):
+            _get_service(name, ctx)
+        ctx.warmup_state = "done"
+        logger.info("MCP warmup complete")
+    except Exception as e:  # pragma: no cover — environment-dependent
+        ctx.warmup_state = "failed"
+        ctx.warmup_error = repr(e)
+        logger.warning("MCP warmup failed: %r — services build lazily", e)
 
 
 @asynccontextmanager
 async def app_lifespan(server: FastMCP) -> AsyncIterator[AppContext]:
     """Manage UnifiedIndexService lifecycle."""
     ctx = AppContext()
+    threading.Thread(target=_warmup_worker, args=(ctx,),
+                     name="mcp-warmup", daemon=True).start()
     try:
         yield ctx
     finally:
@@ -711,10 +759,14 @@ def main_http():
     # parameter of this parser.
     args, _ = parser.parse_known_args()
 
-    _preload_heavy_imports()
+    # No inline preload: the port must bind immediately (Claude Code
+    # enforces a hard 30s connect timeout). The lifespan warmup thread
+    # preloads imports and pre-builds services once serving has started.
     app = create_app()
     app.settings.host = args.host
     app.settings.port = args.port
+    logger.info("Umberto MCP HTTP server on http://%s:%s/mcp "
+                "(warmup runs in background)", args.host, args.port)
     app.run(transport="streamable-http")
 
 

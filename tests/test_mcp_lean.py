@@ -189,3 +189,114 @@ class TestHeavyImportPreload:
 
         assert attempted == ["qdrant_client", "tantivy", "torch",
                              "sentence_transformers"]
+
+
+# ---------------------------------------------------------------------------
+# HTTP persistent-server warmup (Claude Code 30s connect timeout workaround)
+# ---------------------------------------------------------------------------
+
+class TestHttpWarmup:
+    def test_app_context_defaults(self):
+        from src.mcp.server import AppContext
+        ctx = AppContext()
+        assert ctx.warmup_state == "pending"
+        assert ctx.warmup_error is None
+
+    def test_warmup_worker_success_sets_done(self, monkeypatch):
+        import src.mcp.server as server
+
+        ctx = server.AppContext()
+        preloaded = []
+        built = []
+        monkeypatch.setattr(server, "_preload_heavy_imports",
+                            lambda: preloaded.append(1))
+        monkeypatch.setattr(server, "_default_collections",
+                            lambda: ["Zotero"])
+        monkeypatch.setattr(server, "_get_service",
+                            lambda name, c: built.append(name))
+
+        server._warmup_worker(ctx)
+
+        assert preloaded == [1]
+        assert built == ["Zotero"]
+        assert ctx.warmup_state == "done"
+        assert ctx.warmup_error is None
+
+    def test_warmup_worker_failure_records_error(self, monkeypatch):
+        import src.mcp.server as server
+
+        ctx = server.AppContext()
+        monkeypatch.setattr(server, "_preload_heavy_imports", lambda: None)
+        monkeypatch.setattr(server, "_default_collections", lambda: ["Zotero"])
+
+        def boom(name, c):
+            raise RuntimeError("qdrant down")
+
+        monkeypatch.setattr(server, "_get_service", boom)
+
+        server._warmup_worker(ctx)
+
+        assert ctx.warmup_state == "failed"
+        assert "qdrant down" in ctx.warmup_error
+
+    def test_get_service_serializes_construction(self, monkeypatch):
+        """Warmup thread + tool call must not double-construct a service."""
+        import threading
+        import time as _time
+
+        import src.services.index_service as isvc
+        from src.mcp.server import AppContext, _get_service
+
+        constructions = []
+        lock = threading.Lock()
+
+        class FakeService:
+            def __init__(self, config):
+                with lock:
+                    constructions.append(config.collection_name)
+                _time.sleep(0.05)  # widen the race window
+
+        monkeypatch.setattr(isvc, "UnifiedIndexService", FakeService)
+        ctx = AppContext()
+        threads = [threading.Thread(target=_get_service, args=("Zotero", ctx))
+                   for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(5)
+
+        assert len(constructions) == 1
+        assert "Zotero" in ctx.services
+
+    def test_main_http_binds_before_warmup(self, monkeypatch):
+        """main_http must not preload inline — warmup happens in lifespan."""
+        import src.mcp.server as server
+
+        monkeypatch.setattr(server, "_require_fastmcp", lambda: True)
+        preloaded = []
+        monkeypatch.setattr(server, "_preload_heavy_imports",
+                            lambda: preloaded.append(1))
+        fake_app = MagicMock()
+        monkeypatch.setattr(server, "create_app", lambda: fake_app)
+        monkeypatch.setattr("sys.argv",
+                            ["server.py", "--http", "--port", "0",
+                             "--host", "127.0.0.1"])
+
+        server.main_http()
+
+        fake_app.run.assert_called_once_with(transport="streamable-http")
+        assert fake_app.settings.port == 0
+        assert preloaded == []  # no inline preload
+
+    def test_mcp_json_registers_http_server(self):
+        """Project .mcp.json must point Claude at the persistent HTTP server."""
+        import json
+        from pathlib import Path
+
+        p = Path(__file__).resolve().parent.parent / ".mcp.json"
+        assert p.exists(), ".mcp.json missing — Claude cannot find umberto"
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+        umb = cfg["mcpServers"]["umberto"]
+        assert umb["type"] == "http"
+        assert "127.0.0.1:8766" in umb["url"]
+        assert umb["url"].endswith("/mcp")
