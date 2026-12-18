@@ -250,3 +250,88 @@ def test_real_djvu_title_page_furniture():
     assert out.startswith("OK"), out
     assert "GROBLER" in out.upper()  # author line = header furniture
     assert "AUREUS" in out.upper()  # publisher line = footer furniture
+
+# ------------------------------------------------- concurrent engine load
+
+
+class TestConcurrentEngineLoad:
+    """Regression: 8 extraction threads sharing one OcrService used to
+    race in ``_load_engine`` — each saw ``_engine is None`` and built its
+    own PleiasOCR/ONNX Runtime session. On this box concurrent ORT session
+    construction crashes the host process (0xc000001d, silent native exit;
+    observed during the 2026-12-18 pilot re-index of scanned Zotero PDFs).
+
+    The engine must be constructed exactly once, and inference on the
+    shared engine must not run concurrently (the pleias_ocr wrapper is not
+    thread-safe and ORT would oversubscribe the CPU 8x).
+    """
+
+    @staticmethod
+    def _make_fake_bundle(tmp_path):
+        pkg = tmp_path / "pleias_ocr"
+        pkg.mkdir()
+        (pkg / "__init__.py").write_text(
+            "import threading, time\n"
+            "CONSTRUCTIONS = []\n"
+            "ACTIVE = {'n': 0, 'max': 0}\n"
+            "_LOCK = threading.Lock()\n"
+            "class PleiasOCR:\n"
+            "    def __init__(self, bundle, **kw):\n"
+            "        CONSTRUCTIONS.append(threading.current_thread().name)\n"
+            "        time.sleep(0.05)  # widen the race window\n"
+            "    def predict_image(self, img, page_id='page', include_furniture=False, **kw):\n"
+            "        with _LOCK:\n"
+            "            ACTIVE['n'] += 1\n"
+            "            ACTIVE['max'] = max(ACTIVE['max'], ACTIVE['n'])\n"
+            "        time.sleep(0.05)\n"
+            "        with _LOCK:\n"
+            "            ACTIVE['n'] -= 1\n"
+            "        return {'markdown': 'fake page text', 'json': {'elements': []}}\n",
+            encoding="utf-8",
+        )
+        return str(tmp_path)
+
+    def test_engine_built_once_and_inference_serialized(self, tmp_path, monkeypatch):
+        import threading
+
+        bundle = self._make_fake_bundle(tmp_path)
+        monkeypatch.setattr(OcrService, "_resolve_bundle", lambda self: bundle)
+        monkeypatch.delitem(sys.modules, "pleias_ocr", raising=False)
+
+        svc = OcrService()
+        pages = [np.zeros((8, 8), dtype=np.uint8)]
+        monkeypatch.setattr(
+            svc, "_render_pdf_pages", lambda path: iter(pages)
+        )
+
+        results = []
+        errors = []
+
+        def worker(i):
+            try:
+                results.append(svc.ocr_file("fake.pdf"))
+            except Exception as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+
+        assert not errors, f"ocr_file raised: {errors}"
+        assert len(results) == 8
+        assert all(r.success for r in results), [r.error for r in results]
+
+        fake = sys.modules["pleias_ocr"]
+        assert len(fake.CONSTRUCTIONS) == 1, (
+            f"engine constructed {len(fake.CONSTRUCTIONS)}x concurrently: "
+            f"{fake.CONSTRUCTIONS}"
+        )
+        assert fake.ACTIVE["max"] == 1, (
+            f"predict_image ran {fake.ACTIVE['max']}x concurrently"
+        )
+        # cleanup so other tests don't see the fake package
+        sys.modules.pop("pleias_ocr", None)
+        while bundle.replace("\\", "/") in [p.replace("\\", "/") for p in sys.path]:
+            sys.path.remove(next(p for p in sys.path if p.replace("\\", "/") == bundle.replace("\\", "/")))

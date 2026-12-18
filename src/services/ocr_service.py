@@ -23,6 +23,7 @@ import glob
 import logging
 import os
 import sys
+import threading
 from contextlib import contextmanager
 from itertools import islice
 from dataclasses import dataclass, field
@@ -71,6 +72,13 @@ class OcrService:
         self.model_dir = model_dir
         self.enabled = enabled
         self._engine = None
+        # Guards lazy engine construction: 8 extraction threads share one
+        # OcrService; without the lock each raced into _load_engine and
+        # built its own ONNX Runtime session (native 0xc000001d crash).
+        self._engine_lock = threading.Lock()
+        # Serializes inference on the shared engine: the pleias_ocr wrapper
+        # is not thread-safe and ORT would oversubscribe the CPU 8x.
+        self._infer_lock = threading.Lock()
 
     # ------------------------------------------------------------ trigger
 
@@ -126,18 +134,21 @@ class OcrService:
     def _load_engine(self):
         if self._engine is not None:
             return self._engine
-        bundle = self._resolve_bundle()
-        if bundle not in sys.path:
-            sys.path.insert(0, bundle)
-        from pleias_ocr import PleiasOCR
+        with self._engine_lock:
+            if self._engine is not None:
+                return self._engine
+            bundle = self._resolve_bundle()
+            if bundle not in sys.path:
+                sys.path.insert(0, bundle)
+            from pleias_ocr import PleiasOCR
 
-        kwargs: Dict[str, Any] = {"device": "cpu"}
-        if self.threads > 0:
-            kwargs["threads"] = self.threads
-        with self._utf8_read_text():
-            self._engine = PleiasOCR(bundle, **kwargs)
-        logger.info("Pleias-OCR engine loaded from %s", bundle)
-        return self._engine
+            kwargs: Dict[str, Any] = {"device": "cpu"}
+            if self.threads > 0:
+                kwargs["threads"] = self.threads
+            with self._utf8_read_text():
+                self._engine = PleiasOCR(bundle, **kwargs)
+            logger.info("Pleias-OCR engine loaded from %s", bundle)
+            return self._engine
 
     @staticmethod
     @contextmanager
@@ -207,7 +218,8 @@ class OcrService:
             )
             parts = []
             for arr in islice(render(path), self.max_pages):
-                res = engine.predict_image(arr, page_id=f"p{len(parts)}", include_furniture=True)
+                with self._infer_lock:
+                    res = engine.predict_image(arr, page_id=f"p{len(parts)}", include_furniture=True)
                 md = (res or {}).get("markdown", "")
                 if md.strip():
                     parts.append(md.strip())
