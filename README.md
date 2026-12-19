@@ -293,7 +293,7 @@ umberto mcp --http --port 8765
 # Stdio transport (default — for Claude Desktop, Cursor)
 python -m src.mcp.server
 
-# HTTP transport (for remote access or web-based agents)
+# HTTP transport (persistent server — recommended for Claude/agents)
 python -m src.mcp.server --http --port 8765
 ```
 
@@ -303,6 +303,12 @@ python -m src.mcp.server --http --port 8765
 > search does not pay a service-recreation cost. If the `mcp` Python package
 > is not installed, launching prints a short actionable error (wrapper path /
 > `pip install mcp`) instead of an ImportError traceback.
+>
+> The **HTTP transport runs a persistent server**: it binds the port
+> immediately and pre-builds services in a background warm-up thread, so AI
+> clients connect in well under a second instead of waiting for the embedding
+> model to load (which can exceed a client's connect timeout). For Claude
+> Code / Claude Desktop, prefer HTTP (`umberto mcp --http --port 8765`).
 
 ### Claude Desktop Configuration
 
@@ -399,6 +405,13 @@ Resolution order:
 1. `QDRANT_URL` env var
 2. `settings.json` "qdrant_url" key
 3. `http://127.0.0.1:6333` (default)
+
+### Extraction / OCR Tuning
+- `UMBERTO_EXTRACT_WORKERS` — size of the parallel extraction pool (default: 8).
+  Lower it (e.g. `4`) on memory-constrained machines: each worker can hold a
+  large scan in memory while OCR runs.
+- `UMBERTO_OCR_MODEL_DIR` — override the directory holding the Pleias-OCR model
+  bundle (~137 MB of ONNX weights); resolved from the model cache by default.
 
 ### Settings File
 OS config dir (roaming on Windows): `%APPDATA%/Umberto/settings.json`

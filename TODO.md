@@ -35,5 +35,5 @@ Implementation: inject a wizard overlay at the top of `streamlit_app.py` when `.
 - [ ] `_save_metadata` stored `qdrant_path` — **FIXED**, removed (meaningless for Docker)
 - [ ] `Collection.qdrant_collection_name` unused — **DELETED**
 - [ ] `whoosh_path` in `IndexConfig.to_dict()` — **MARKED DEPRECATED** (kept for backward-compat)
-- [ ] `src/services/index_service.py` `_get_metadata_path` still derives path from `qdrant_path`; should use `INDEX_METADATA_DIR` from config instead so metadata follows `APP_DATA_DIR`.
-- [ ] `QDRANT_URL` env var referenced in `docker-compose.yml` but not yet read by `qdrant_manager.py` — wire it up so Docker Compose deployments don't need code changes.
+- [x] `src/services/index_service.py` `_get_metadata_path` still derives path from `qdrant_path` — **RESOLVED/moot**: `qdrant_path` defaults to `APP_DATA_DIR/qdrant` (config.py `QDRANT_DIR`), so the sidecar already follows `APP_DATA_DIR`. (The proposed `INDEX_METADATA_DIR` constant does not exist; no change needed.)
+- [x] `QDRANT_URL` env var — **RESOLVED**: read in `config.py` (`QDRANT_URL = os.environ.get("QDRANT_URL") or ...`) and wired into `IndexConfig.qdrant_url` (index_service.py), so Docker Compose deployments need no code change.
