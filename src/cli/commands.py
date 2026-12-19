@@ -24,6 +24,32 @@ from src.models.checkpoint import CheckpointConfig, resolve_resume
 from src.config import LOGS_DIR as _LOGS_DIR
 
 
+def _utf8_log_stream():
+    """Return a stdout-backed stream that can encode ANY Unicode character.
+
+    Windows consoles default to the locale codepage (cp1250 here). Logging
+    document text containing characters outside it (☆ U+2606, è, Ê …) raised
+    ``UnicodeEncodeError`` inside the logging handler — observed crashing the
+    log stream of the 2026-12 Zotero rescue indexer. Forcing UTF-8 with
+    ``errors="replace"`` guarantees no log line can ever raise again; the
+    redirected log files come out valid UTF-8.
+    """
+    stream = sys.stdout
+    try:
+        stream.reconfigure(encoding="utf-8", errors="replace")
+        return stream
+    except (AttributeError, ValueError, OSError):
+        pass
+    import io
+    try:
+        return io.TextIOWrapper(
+            sys.stdout.buffer, encoding="utf-8",
+            errors="replace", line_buffering=True,
+        )
+    except (AttributeError, ValueError, OSError):
+        return stream
+
+
 def setup_logging(verbose: bool = False) -> None:
     """Configure logging for CLI output."""
     level = logging.DEBUG if verbose else logging.INFO
@@ -32,7 +58,7 @@ def setup_logging(verbose: bool = False) -> None:
         format='[%(asctime)s] %(message)s',
         datefmt='%H:%M:%S',
         handlers=[
-            logging.StreamHandler(sys.stdout)
+            logging.StreamHandler(_utf8_log_stream())
         ]
     )
 
