@@ -16,7 +16,11 @@
 
 ## NEXT
 
-### First-run wizard
+~~### First-run wizard~~ — **DONE** (full-screen wizard in `streamlit_app.py:660`, gated at `:896` on the `.configured` sentinel; 4 steps: data directory → Qdrant → collection → start indexing, plus skip link + language selector + PL i18n). Spec below kept for reference:
+
+<details>
+<summary>Original spec</summary>
+
 Detect first run (`APP_DATA_DIR / ".configured"` missing) and guide the user through setup:
 
 - **Step 1** — confirm data directory (pre-filled from `APP_DATA_DIR`, editable; calls `save_data_dir()`)
@@ -25,7 +29,7 @@ Detect first run (`APP_DATA_DIR / ".configured"` missing) and guide the user thr
 - **Step 4** — kick off background worker, show live progress
 - Write `APP_DATA_DIR / ".configured"` sentinel on completion
 
-Implementation: inject a wizard overlay at the top of `streamlit_app.py` when `.configured` is absent. No separate page needed — use `st.container` + `st.session_state` to track wizard step.
+</details>
 
 ---
 
