@@ -88,6 +88,7 @@ def test_scanned_routed_to_ocr_then_pdfplumber_fallback():
     """Wiring: scanned+layer doc goes to Pleias-OCR; if that fails,
     pdfplumber reconstructs the layer cleanly (no onnxruntime needed)."""
     from src.services import ocr_service as ocr_mod
+    from src.services import ocr_worker as ocr_worker_mod
     from src.services.document_extractor import PDFExtractor
 
     class FakeOcrOk:
@@ -100,7 +101,7 @@ def test_scanned_routed_to_ocr_then_pdfplumber_fallback():
                 pages_ocr=24, success=True, metadata={"ocr": True},
             )
 
-    with patch.object(ocr_mod, "get_ocr_service", lambda *a, **k: FakeOcrOk()):
+    with patch.object(ocr_worker_mod, "get_isolated_ocr", lambda *a, **k: FakeOcrOk()):
         r = PDFExtractor().extract(str(FIXTURE))
     assert r.success
     assert r.metadata.get("extraction_method") == "pleias_ocr"
@@ -112,7 +113,7 @@ def test_scanned_routed_to_ocr_then_pdfplumber_fallback():
         def ocr_file(self, path):
             return ocr_mod.OcrResult(success=False, error="engine unavailable")
 
-    with patch.object(ocr_mod, "get_ocr_service", lambda *a, **k: FakeOcrDown()):
+    with patch.object(ocr_worker_mod, "get_isolated_ocr", lambda *a, **k: FakeOcrDown()):
         r2 = PDFExtractor().extract(str(FIXTURE))
     assert r2.success
     assert r2.metadata.get("extraction_method") == "pdfplumber"

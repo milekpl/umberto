@@ -677,13 +677,16 @@ class UnifiedIndexService:
     def _init_ocr(self) -> None:
         """Initialize the OCR fallback service (model loads lazily)."""
         try:
-            from .ocr_service import OcrService, get_ocr_service
+            from .ocr_service import OcrService
+            from .ocr_worker import get_isolated_ocr
 
             if self.config.ocr_enabled:
-                # Shared process-wide cache: the extractor's scanned-PDF
-                # rescue path uses the same instance, so the engine loads
-                # once per process instead of per file.
-                self.ocr = get_ocr_service(
+                # Crash-isolated OCR: a persistent worker subprocess renders
+                # the PDF so a malformed file (native pdfium crash) fails only
+                # that file instead of killing the indexer. Shared cache keyed
+                # by (dpi, max_pages) -> the extractor's rescue path uses the
+                # same worker (one model load).
+                self.ocr = get_isolated_ocr(
                     dpi=self.config.ocr_dpi,
                     max_pages=self.config.ocr_max_pages,
                 )

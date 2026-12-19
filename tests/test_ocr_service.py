@@ -408,14 +408,17 @@ def test_get_ocr_service_returns_cached_instance():
 
 
 def test_rescue_scanned_reuses_shared_ocr_service(tmp_path):
-    """PDFExtractor._rescue_scanned must go through the shared cache, not
-    construct a fresh OcrService (and thus reload the engine) per file."""
-    from src.services import ocr_service as ocr_mod
+    """PDFExtractor._rescue_scanned must go through the shared isolated-OCR
+    cache (get_isolated_ocr), not construct a fresh service/worker per file
+    (which would reload the OCR engine and respawn the worker per scanned PDF).
+    """
+    from src.services import ocr_worker as ocr_worker_mod
     from src.services.document_extractor import PDFExtractor
-    from src.services.ocr_service import OcrResult, reset_ocr_service_cache
+    from src.services.ocr_service import OcrResult
+    from src.services.ocr_worker import reset_isolated_ocr_cache
 
     calls = []
-    real_get = ocr_mod.get_ocr_service
+    real_get = ocr_worker_mod.get_isolated_ocr
 
     def spy(*args, **kwargs):
         svc = real_get(*args, **kwargs)
@@ -425,20 +428,21 @@ def test_rescue_scanned_reuses_shared_ocr_service(tmp_path):
     ok = OcrResult(text="x" * 300, pages_ocr=1, success=True)
     pdf = tmp_path / "scan.pdf"
     pdf.write_bytes(b"%PDF-1.4 fake")
-    reset_ocr_service_cache()
+    reset_isolated_ocr_cache()
     try:
-        with patch.object(ocr_mod, "get_ocr_service", spy), \
-                patch.object(ocr_mod.OcrService, "ocr_file", return_value=ok):
+        with patch.object(ocr_worker_mod, "get_isolated_ocr", spy), \
+                patch.object(ocr_worker_mod.IsolatedOcrService, "ocr_file",
+                             return_value=ok):
             ex = PDFExtractor()
             r1 = ex._rescue_scanned(str(pdf), 3)
             r2 = ex._rescue_scanned(str(pdf), 3)
     finally:
-        reset_ocr_service_cache()
+        reset_isolated_ocr_cache()
     assert r1 is not None and r1.success
     assert r2 is not None and r2.success
     assert len(calls) == 2
     assert calls[0] is calls[1], (
-        "per-file OcrService construction reloaded the OCR engine"
+        "per-file construction reloaded the OCR engine / respawned the worker"
     )
 
 
