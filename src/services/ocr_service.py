@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from itertools import islice
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 import numpy as np
 
@@ -254,3 +254,37 @@ class OcrService:
         except Exception as e:  # noqa: BLE001 - render/recognize failure
             logger.warning("OCR failed for %s: %s", path, e)
             return OcrResult(error=f"OCR failed: {e}")
+
+
+# ---------------------------------------------------------------- cache
+
+_OCR_SERVICE_CACHE: Dict[Tuple[int, int], OcrService] = {}
+_OCR_CACHE_LOCK = threading.Lock()
+
+
+def get_ocr_service(dpi: int = 200, max_pages: int = 600) -> OcrService:
+    """Process-wide OcrService cache keyed by (dpi, max_pages).
+
+    Engine construction (ONNX session from the snapshot dir) takes
+    seconds; per-file construction repeated that cost on every scanned
+    PDF (330 engine loads / 324 files observed in the 2026-12-18
+    rescue run). Mirrors the embedding _MODEL_CACHE pattern (R15).
+    """
+    key = (int(dpi), int(max_pages))
+    with _OCR_CACHE_LOCK:
+        svc = _OCR_SERVICE_CACHE.get(key)
+        if svc is None:
+            svc = OcrService(dpi=key[0], max_pages=key[1])
+            _OCR_SERVICE_CACHE[key] = svc
+        return svc
+
+
+def reset_ocr_service_cache() -> None:
+    """Drop all cached services.
+
+    Tests only: production wants one engine per process, but tests must
+    not leak cached services into later tests — onnxruntime must not load
+    in-process under pytest (see test_pdf_scan_quality's subprocess rule).
+    """
+    with _OCR_CACHE_LOCK:
+        _OCR_SERVICE_CACHE.clear()

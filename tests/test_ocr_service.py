@@ -297,6 +297,59 @@ def test_render_pdf_pages_closes_on_early_abandonment():
     assert closed == [True]
 
 
+def test_get_ocr_service_returns_cached_instance():
+    """get_ocr_service must cache per (dpi, max_pages): engine construction
+    (ONNX session) takes seconds and was repeated per scanned PDF
+    (330 engine loads / 324 files in the 2026-12-18 rescue run)."""
+    from src.services.ocr_service import get_ocr_service, reset_ocr_service_cache
+
+    reset_ocr_service_cache()
+    try:
+        a = get_ocr_service()
+        b = get_ocr_service()
+        assert a is b
+        c = get_ocr_service(dpi=300)
+        assert c is not a
+        assert get_ocr_service(dpi=300) is c
+    finally:
+        reset_ocr_service_cache()
+
+
+def test_rescue_scanned_reuses_shared_ocr_service(tmp_path):
+    """PDFExtractor._rescue_scanned must go through the shared cache, not
+    construct a fresh OcrService (and thus reload the engine) per file."""
+    from src.services import ocr_service as ocr_mod
+    from src.services.document_extractor import PDFExtractor
+    from src.services.ocr_service import OcrResult, reset_ocr_service_cache
+
+    calls = []
+    real_get = ocr_mod.get_ocr_service
+
+    def spy(*args, **kwargs):
+        svc = real_get(*args, **kwargs)
+        calls.append(svc)
+        return svc
+
+    ok = OcrResult(text="x" * 300, pages_ocr=1, success=True)
+    pdf = tmp_path / "scan.pdf"
+    pdf.write_bytes(b"%PDF-1.4 fake")
+    reset_ocr_service_cache()
+    try:
+        with patch.object(ocr_mod, "get_ocr_service", spy), \
+                patch.object(ocr_mod.OcrService, "ocr_file", return_value=ok):
+            ex = PDFExtractor()
+            r1 = ex._rescue_scanned(str(pdf), 3)
+            r2 = ex._rescue_scanned(str(pdf), 3)
+    finally:
+        reset_ocr_service_cache()
+    assert r1 is not None and r1.success
+    assert r2 is not None and r2.success
+    assert len(calls) == 2
+    assert calls[0] is calls[1], (
+        "per-file OcrService construction reloaded the OCR engine"
+    )
+
+
 def test_render_djvu_pages_uses_djvu_rs():
     import djvu_rs
 

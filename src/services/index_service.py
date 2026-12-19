@@ -688,13 +688,22 @@ class UnifiedIndexService:
     def _init_ocr(self) -> None:
         """Initialize the OCR fallback service (model loads lazily)."""
         try:
-            from .ocr_service import OcrService
+            from .ocr_service import OcrService, get_ocr_service
 
-            self.ocr = OcrService(
-                dpi=self.config.ocr_dpi,
-                max_pages=self.config.ocr_max_pages,
-                enabled=self.config.ocr_enabled,
-            )
+            if self.config.ocr_enabled:
+                # Shared process-wide cache: the extractor's scanned-PDF
+                # rescue path uses the same instance, so the engine loads
+                # once per process instead of per file.
+                self.ocr = get_ocr_service(
+                    dpi=self.config.ocr_dpi,
+                    max_pages=self.config.ocr_max_pages,
+                )
+            else:
+                self.ocr = OcrService(
+                    dpi=self.config.ocr_dpi,
+                    max_pages=self.config.ocr_max_pages,
+                    enabled=False,
+                )
             logger.info("OCR fallback service initialized (lazy model load)")
         except Exception as e:
             logger.error(f"OCR init failed: {e}")

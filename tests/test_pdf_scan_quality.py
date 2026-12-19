@@ -100,7 +100,7 @@ def test_scanned_routed_to_ocr_then_pdfplumber_fallback():
                 pages_ocr=24, success=True, metadata={"ocr": True},
             )
 
-    with patch.object(ocr_mod, "OcrService", FakeOcrOk):
+    with patch.object(ocr_mod, "get_ocr_service", lambda *a, **k: FakeOcrOk()):
         r = PDFExtractor().extract(str(FIXTURE))
     assert r.success
     assert r.metadata.get("extraction_method") == "pleias_ocr"
@@ -112,7 +112,7 @@ def test_scanned_routed_to_ocr_then_pdfplumber_fallback():
         def ocr_file(self, path):
             return ocr_mod.OcrResult(success=False, error="engine unavailable")
 
-    with patch.object(ocr_mod, "OcrService", FakeOcrDown):
+    with patch.object(ocr_mod, "get_ocr_service", lambda *a, **k: FakeOcrDown()):
         r2 = PDFExtractor().extract(str(FIXTURE))
     assert r2.success
     assert r2.metadata.get("extraction_method") == "pdfplumber"

@@ -247,8 +247,8 @@ class PDFExtractor(BaseExtractor):
         title = Path(file_path).stem
         base_meta = {"format": "pdf", "page_count": page_count}
         try:
-            from .ocr_service import OcrService
-            result = OcrService().ocr_file(file_path)
+            from .ocr_service import get_ocr_service
+            result = get_ocr_service().ocr_file(file_path)
             if getattr(result, "success", False) and len((result.text or "").strip()) > 200:
                 meta = dict(base_meta)
                 meta.update(result.metadata or {})
