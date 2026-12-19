@@ -70,7 +70,7 @@ class FailedDocumentInfo:
     """Information about a failed document."""
 
     file_path: str
-    error_type: str  # "extraction", "embedding", "qdrant", "whoosh"
+    error_type: str  # "extraction", "embedding", "qdrant", "tantivy"
     error_message: str
     error_traceback: str
     attempted_at: str
@@ -125,11 +125,6 @@ class IndexingStats:
     total_tantivy_time_ms: int = 0
     last_file_processed: Optional[str] = None
 
-    @property
-    def total_whoosh_time_ms(self) -> int:
-        """Legacy alias for Tantivy timing."""
-        return self.total_tantivy_time_ms
-
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
         return asdict(self)
@@ -138,8 +133,6 @@ class IndexingStats:
     def from_dict(cls, data: dict) -> 'IndexingStats':
         """Create IndexingStats from dictionary."""
         data = data.copy()
-        if 'total_whoosh_time_ms' in data:
-            data['total_tantivy_time_ms'] = data.pop('total_whoosh_time_ms')
         return cls(**data)
 
 

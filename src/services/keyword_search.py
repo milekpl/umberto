@@ -614,24 +614,6 @@ class TantivySearch:
         except Exception as e:
             logger.error(f"Optimization failed: {e}")
 
-    def repair(self) -> bool:
-        """Repair Tantivy index if needed (compatibility with legacy Whoosh API)."""
-        try:
-            if not self._use_tantivy:
-                # For in-memory fallback, there is nothing to repair.
-                logger.info("In-memory index repair requested (no-op)")
-                return True
-
-            # For Tantivy (or in disk-based mode), reloading is enough as a lightweight repair.
-            # If there is a real repair API in tantivy python binding, this is where to call it.
-            self._index.reload()
-            logger.info("Tantivy index repair completed")
-            return True
-
-        except Exception as e:
-            logger.error(f"Repair failed: {e}")
-            return False
-
     def get_stats(self) -> Dict[str, Any]:
         """Get index statistics."""
         try:

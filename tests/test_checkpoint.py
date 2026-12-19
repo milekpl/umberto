@@ -201,14 +201,14 @@ class TestFailedDocumentInfo:
         """Test FailedDocumentInfo deserialization."""
         data = {
             "file_path": "/test/error.doc",
-            "error_type": "whoosh",
+            "error_type": "tantivy",
             "error_message": "Index error",
             "error_traceback": "stack...",
             "attempted_at": "2024-01-20T09:00:00",
             "retry_count": 3,
         }
         info = FailedDocumentInfo.from_dict(data)
-        assert info.error_type == "whoosh"
+        assert info.error_type == "tantivy"
         assert info.retry_count == 3
 
 
@@ -292,7 +292,7 @@ class TestIndexingStats:
         assert stats.total_embedding_time_ms == 0
         assert stats.total_qdrant_time_ms == 0
         assert stats.total_tantivy_time_ms == 0
-        assert stats.total_whoosh_time_ms == 0
+        assert stats.total_tantivy_time_ms == 0
         assert stats.last_file_processed is None
 
     def test_custom_values(self):
@@ -406,7 +406,7 @@ class TestIndexingCheckpoint:
                 "total_chunks": 50,
                 "total_embedding_time_ms": 1000,
                 "total_qdrant_time_ms": 500,
-                "total_whoosh_time_ms": 300,
+                "total_tantivy_time_ms": 300,
                 "last_file_processed": None,
             },
             "error_log": [],

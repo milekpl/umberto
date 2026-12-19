@@ -24,12 +24,11 @@ class TestErrorPhase:
         assert ErrorPhase.EMBEDDING.value == "embedding"
         assert ErrorPhase.QDRANT.value == "qdrant"
         assert ErrorPhase.TANTIVY.value == "tantivy"
-        assert ErrorPhase.WHOOSH.value == "whoosh"
         assert ErrorPhase.CHECKPOINT.value == "checkpoint"
 
     def test_error_phase_count(self):
         """Test ErrorPhase has expected number of values."""
-        assert len(ErrorPhase) == 7
+        assert len(ErrorPhase) == 6
 
 
 class TestErrorSeverity:
@@ -140,7 +139,7 @@ class TestIndexingError:
         original = IndexingError(
             timestamp="2024-03-01T09:00:00",
             indexing_run_id="run-roundtrip",
-            phase=ErrorPhase.WHOOSH,
+            phase=ErrorPhase.TANTIVY,
             file_path="/index.pdf",
             error_type="IndexError",
             error_message="Write failed",
@@ -221,14 +220,14 @@ class TestErrorSummary:
             warning_count=2,
             by_phase={
                 ErrorPhase.CHUNKING: 2,
-                ErrorPhase.WHOOSH: 3,
+                ErrorPhase.TANTIVY: 3,
             },
             failed_files=["/1.pdf"],
         )
         result = summary.to_dict()
         assert result["total_errors"] == 5
         assert result["by_phase"]["chunking"] == 2
-        assert result["by_phase"]["whoosh"] == 3
+        assert result["by_phase"]["tantivy"] == 3
         assert "/1.pdf" in result["failed_files"]
 
     def test_from_dict(self):
@@ -242,7 +241,7 @@ class TestErrorSummary:
                 "extraction": 2,
                 "embedding": 3,
                 "qdrant": 2,
-                "whoosh": 1,
+                "tantivy": 1,
             },
             "failed_files": ["/x.pdf", "/y.pdf"],
         }
@@ -264,7 +263,7 @@ class TestErrorSummary:
                 ErrorPhase.CHUNKING: 3,
                 ErrorPhase.EMBEDDING: 4,
                 ErrorPhase.QDRANT: 2,
-                ErrorPhase.WHOOSH: 1,
+                ErrorPhase.TANTIVY: 1,
             },
             failed_files=["/f1.pdf", "/f2.pdf", "/f3.pdf"],
         )

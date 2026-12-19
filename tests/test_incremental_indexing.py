@@ -119,16 +119,16 @@ def temp_dirs(tmp_path):
     test_dir = tmp_path / "test_index"
     qdrant_dir = tmp_path / "qdrant_test"
     checkpoint_dir = tmp_path / "checkpoints_test"
-    whoosh_dir = tmp_path / "whoosh_test"
+    tantivy_dir = tmp_path / "tantivy_test"
 
-    for d in [test_dir, qdrant_dir, checkpoint_dir, whoosh_dir]:
+    for d in [test_dir, qdrant_dir, checkpoint_dir, tantivy_dir]:
         d.mkdir(parents=True, exist_ok=True)
 
     return {
         "test_dir": test_dir,
         "qdrant_dir": qdrant_dir,
         "checkpoint_dir": checkpoint_dir,
-        "whoosh_dir": whoosh_dir,
+        "tantivy_dir": tantivy_dir,
     }
 
 
@@ -137,7 +137,7 @@ def test_index_service(temp_dirs):
     """Create an IndexService instance for testing with a test collection."""
     config = IndexConfig(
         qdrant_path=str(temp_dirs["qdrant_dir"]),
-        whoosh_path=str(temp_dirs["whoosh_dir"]),
+        tantivy_path=str(temp_dirs["tantivy_dir"]),
         collection_name="test_incremental",
         embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
         embedding_device="cpu",
@@ -169,7 +169,7 @@ class TestIncrementalCommits:
         # Create index service
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -224,7 +224,7 @@ class TestIncrementalCommits:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -266,7 +266,7 @@ class TestIncrementalCommits:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -311,7 +311,7 @@ class TestCrashSimulation:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -376,7 +376,7 @@ class TestCrashSimulation:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -441,7 +441,7 @@ class TestResumeFunctionality:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -512,7 +512,7 @@ class TestResumeFunctionality:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -576,7 +576,7 @@ class TestResumeFunctionality:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -643,7 +643,7 @@ class TestDurabilityEdgeCases:
         """Test that empty file list is handled gracefully."""
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",
@@ -675,7 +675,7 @@ class TestDurabilityEdgeCases:
 
         config = IndexConfig(
             qdrant_path=str(temp_dirs["qdrant_dir"]),
-            whoosh_path=str(temp_dirs["whoosh_dir"]),
+            tantivy_path=str(temp_dirs["tantivy_dir"]),
             collection_name="test_incremental",
             embedding_model="sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
             embedding_device="cpu",

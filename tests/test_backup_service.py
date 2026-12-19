@@ -25,7 +25,6 @@ def _make_data_dir(tmp: Path) -> Path:
     (data / "qdrant" / "collections" / "Zotero").mkdir(parents=True)
     (data / "qdrant" / "collections" / "Interactivism").mkdir(parents=True)
     (data / "tantivy").mkdir(parents=True)
-    (data / "whoosh").mkdir(parents=True)
 
     (data / "collections.json").write_text(
         json.dumps({"collections": [{"name": "Zotero", "active": True}]}),
@@ -76,7 +75,6 @@ class TestMakeBackupZip:
         zip_bytes = make_backup_zip(data, settings_file=tmp_path / "config" / "settings.json")
         names = zipfile.ZipFile(io.BytesIO(zip_bytes)).namelist()
         assert not any(n.startswith("tantivy/") for n in names)
-        assert not any(n.startswith("whoosh/") for n in names)
         assert not any(n.endswith(".dat") and n.startswith("qdrant/") for n in names)
 
     def test_missing_settings_file_is_ok(self, tmp_path):

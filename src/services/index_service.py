@@ -197,14 +197,8 @@ class IndexConfig:
     keyword_weight: float = 0.3
     top_k: int = 10
 
-    whoosh_path: str = ""  # legacy alias for tantivy_path; leave empty to use tantivy_path
-
     def __post_init__(self):
-        # 1. Legacy whoosh_path → tantivy_path migration.
-        if self.whoosh_path:
-            self.tantivy_path = self.whoosh_path
-
-        # 2. Isolate Tantivy index per collection.
+        # 1. Isolate Tantivy index per collection.
         #    When tantivy_path is still the base default and a real collection name
         #    has been set, scope the path to a per-collection subdirectory so that
         #    full-text indices are never shared across collections.
@@ -213,10 +207,7 @@ class IndexConfig:
                 and self.collection_name != "umberto_documents"):
             self.tantivy_path = str(_TANTIVY_BASE_DIR / self.collection_name)
 
-        # 3. Keep whoosh_path in sync for any legacy readers.
-        self.whoosh_path = self.tantivy_path
-
-        # 4. R25: pick up Qdrant auth from the environment (Docker Compose
+        # 2. R25: pick up Qdrant auth from the environment (Docker Compose
         #    sets QDRANT_API_KEY when auth is enabled). An explicitly set
         #    key always wins.
         if not self.qdrant_api_key:
@@ -227,7 +218,6 @@ class IndexConfig:
         return {
             "qdrant_path": self.qdrant_path,
             "tantivy_path": self.tantivy_path,
-            "whoosh_path": self.whoosh_path,  # deprecated alias for tantivy_path; kept for backward-compat
             "embedding_model": self.embedding_model,
             "embedding_device": self.embedding_device,
             "embedding_batch_size": self.embedding_batch_size,
@@ -581,7 +571,6 @@ class UnifiedIndexService:
                 and self.config.collection_name
                 and self.config.collection_name != "umberto_documents"):
             self.config.tantivy_path = str(_TANTIVY_BASE_DIR / self.config.collection_name)
-            self.config.whoosh_path = self.config.tantivy_path
 
         # Warn once if the data directory looks like slow storage (WP11):
         # HDD-backed tantivy/qdrant commits are dominated by fsync latency.

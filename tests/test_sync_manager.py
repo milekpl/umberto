@@ -175,7 +175,7 @@ class TestSyncManager:
         result = sync_manager.get_health_status()
 
         # When Qdrant errors, it logs warning and continues with qdrant_points=0
-        # If whoosh is also 0, status is "empty" not "error"
+        # If tantivy is also 0, status is "empty" not "error"
         assert result["qdrant_points"] == 0
         assert result["status"] == "empty"
 

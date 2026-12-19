@@ -135,8 +135,8 @@ class TestErrorLogger:
     def test_log_error_with_optional_fields(self, error_logger):
         """Test log_error with optional fields."""
         error = error_logger.log_error(
-            phase="whoosh",
-            file_path="/whoosh/index.pdf",
+            phase="tantivy",
+            file_path="/tantivy/index.pdf",
             message="Index write failed",
             error_type="WriteError",
             document_id="doc-999",
@@ -294,7 +294,7 @@ class TestErrorLogger:
 
     def test_multiple_phases(self, error_logger):
         """Test logging errors from all phases."""
-        phases = ["extraction", "chunking", "embedding", "qdrant", "whoosh", "checkpoint"]
+        phases = ["extraction", "chunking", "embedding", "qdrant", "tantivy", "checkpoint"]
 
         for phase in phases:
             error_logger.log_error(
@@ -312,7 +312,7 @@ class TestErrorLogger:
         assert summary.by_phase[ErrorPhase.CHUNKING] == 1
         assert summary.by_phase[ErrorPhase.EMBEDDING] == 1
         assert summary.by_phase[ErrorPhase.QDRANT] == 1
-        assert summary.by_phase[ErrorPhase.WHOOSH] == 1
+        assert summary.by_phase[ErrorPhase.TANTIVY] == 1
         assert summary.by_phase[ErrorPhase.CHECKPOINT] == 1
 
     def test_severity_levels(self, error_logger):

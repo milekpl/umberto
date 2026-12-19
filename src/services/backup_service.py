@@ -5,7 +5,7 @@ Scope:
   - settings.json (OS config dir, passed via ``settings_file``)
   - per-collection sidecar metadata under qdrant/collections/<name>/*.json
 
-Deliberately EXCLUDED: Qdrant and Tantivy/Whoosh index data — those are
+Deliberately EXCLUDED: Qdrant and Tantivy index data — those are
 regenerable artifacts (full-text can be rebuilt from Qdrant; vectors need
 reindexing either way). The backup is small enough to download from the GUI.
 """

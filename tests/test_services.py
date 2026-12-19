@@ -2,7 +2,7 @@
 Umberto Services Test Suite
 
 Comprehensive tests for all services with 80%+ coverage target.
-Tests: QdrantManager, WhooshSearch, DocumentExtractor, UnifiedIndexService
+Tests: QdrantManager, TantivySearch, DocumentExtractor, UnifiedIndexService
 """
 
 import pytest
@@ -454,11 +454,11 @@ class TestUnifiedIndexService:
         """Create temporary directories"""
         temp = tempfile.mkdtemp()
         qdrant_dir = tempfile.mkdtemp()
-        whoosh_dir = tempfile.mkdtemp()
-        yield {"temp": temp, "qdrant": qdrant_dir, "whoosh": whoosh_dir}
+        tantivy_dir = tempfile.mkdtemp()
+        yield {"temp": temp, "qdrant": qdrant_dir, "tantivy": tantivy_dir}
         shutil.rmtree(temp, ignore_errors=True)
         shutil.rmtree(qdrant_dir, ignore_errors=True)
-        shutil.rmtree(whoosh_dir, ignore_errors=True)
+        shutil.rmtree(tantivy_dir, ignore_errors=True)
 
     @pytest.fixture
     def index_config(self, temp_dir):
@@ -467,7 +467,7 @@ class TestUnifiedIndexService:
 
         return IndexConfig(
             qdrant_path=temp_dir["qdrant"],
-            whoosh_path=temp_dir["whoosh"],
+            tantivy_path=temp_dir["tantivy"],
             embedding_model="sentence-transformers/all-MiniLM-L6-v2",  # Smaller for tests
             embedding_device="cpu",
             chunk_size=100,

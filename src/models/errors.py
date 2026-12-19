@@ -18,7 +18,6 @@ class ErrorPhase(Enum):
     EMBEDDING = "embedding"
     QDRANT = "qdrant"
     TANTIVY = "tantivy"
-    WHOOSH = "whoosh"  # Backward compatibility
     CHECKPOINT = "checkpoint"
 
 

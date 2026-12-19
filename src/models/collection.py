@@ -124,11 +124,6 @@ class Collection:
         """Get the Tantivy index name for this collection."""
         return _sanitize_name(self.name) or "default"
 
-    @property
-    def whoosh_index_name(self) -> str:
-        """Legacy alias for Tantivy index name (backward compatibility)."""
-        return self.tantivy_index_name
-
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
         d = asdict(self)
