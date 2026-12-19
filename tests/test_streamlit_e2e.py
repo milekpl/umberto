@@ -169,7 +169,11 @@ class TestStreamlitDataHandling:
         """Test index service initialization for search."""
         from src.gui.streamlit_app import _get_index_service
 
-        with patch('src.services.index_service.UnifiedIndexService') as MockService:
+        # Patch the reference streamlit_app actually uses (it does
+        # `from src.services.index_service import UnifiedIndexService`), not
+        # the definition site — otherwise the real service is constructed with
+        # connection_mode="docker" and creates a collection on the live Qdrant.
+        with patch('src.gui.streamlit_app.UnifiedIndexService') as MockService:
             # Mock the service init
             mock_service = MockService.return_value
             mock_service.search.return_value = []

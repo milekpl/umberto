@@ -468,6 +468,11 @@ class TestUnifiedIndexService:
         return IndexConfig(
             qdrant_path=temp_dir["qdrant"],
             tantivy_path=temp_dir["tantivy"],
+            # Isolation: default connection mode is "docker" (live server).
+            # Without this, UnifiedIndexService connects to the live Qdrant
+            # and creates a collection there during init. Force local mode so
+            # the service uses the tmp path above.
+            qdrant_connection_mode="local",
             embedding_model="sentence-transformers/all-MiniLM-L6-v2",  # Smaller for tests
             embedding_device="cpu",
             chunk_size=100,
