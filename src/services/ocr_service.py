@@ -197,7 +197,16 @@ class OcrService:
         try:
             for i in range(n_pages):
                 with _PDFIUM_LOCK:
-                    pil = pdf[i].render(scale=self.dpi / 72).to_pil()
+                    try:
+                        pil = pdf[i].render(scale=self.dpi / 72).to_pil()
+                    except Exception as e:  # noqa: BLE001 - skip corrupt pages
+                        # A single unrenderable page (e.g. DSM-5's corrupt
+                        # scans) must not abort the whole document: log and
+                        # continue so the remaining pages still get OCR'd.
+                        logger.warning(
+                            "PDF page %d failed to render (%s); skipping", i, e
+                        )
+                        continue
                 yield np.array(pil.convert("L"))
         finally:
             with _PDFIUM_LOCK:
@@ -208,7 +217,15 @@ class OcrService:
 
         doc = djvu_rs.Document.open(path)
         for i in range(min(doc.page_count(), self.max_pages)):
-            pil = doc.page(i).render(self.dpi).to_pil()
+            try:
+                pil = doc.page(i).render(self.dpi).to_pil()
+            except Exception as e:  # noqa: BLE001 - skip corrupt pages
+                # Same all-or-nothing trap as the PDF path: a single
+                # unrenderable page must not abort the whole document.
+                logger.warning(
+                    "DJVU page %d failed to render (%s); skipping", i, e
+                )
+                continue
             yield np.array(pil.convert("L"))
 
     # ------------------------------------------------------------ driver

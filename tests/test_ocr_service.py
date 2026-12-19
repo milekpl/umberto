@@ -184,6 +184,98 @@ def test_render_pdf_pages_uses_pdfium_grayscale():
     assert arrs[0].dtype == np.uint8
 
 
+def test_render_pdf_pages_skips_unrenderable_pages():
+    """A page pdfium cannot load must not abort the whole document.
+
+    DSM-5 (195 MB, 955 pages) has several pages that raise
+    PdfiumError('Failed to load page.'); the old code let that abort the
+    entire OCR run and lose all 951 good pages. _render_pdf_pages must
+    skip the bad page and keep yielding the rest.
+    """
+    import pypdfium2 as pdfium
+
+    svc = make_service(dpi=72)
+
+    class FakeBitmap:
+        def to_pil(self):
+            from PIL import Image
+
+            return Image.new("RGB", (10, 20), "white")
+
+    class FakePage:
+        def __init__(self, idx):
+            self.idx = idx
+
+        def render(self, scale):
+            if self.idx == 1:
+                raise pdfium.PdfiumError("Failed to load page.")
+            return FakeBitmap()
+
+    class FakePdf:
+        def __init__(self, path):
+            self.n = 4
+
+        def __len__(self):
+            return self.n
+
+        def __getitem__(self, i):
+            return FakePage(i)
+
+        def close(self):
+            pass
+
+    with patch("pypdfium2.PdfDocument", FakePdf):
+        arrs = list(svc._render_pdf_pages(r"C:\x\dsm.pdf"))
+    # pages 0, 2, 3 render; page 1 is skipped -> 3 arrays, no exception
+    assert len(arrs) == 3
+
+
+def test_ocr_file_resilient_to_unrenderable_page():
+    """End-to-end: a bad page is skipped, the rest are OCR'd, ocr_file
+    succeeds (DSM-5 scenario: 955-page scan, a few corrupt pages)."""
+    import pypdfium2 as pdfium
+
+    svc = make_service(dpi=72, max_pages=10)
+    engine = FakeEngine()
+
+    class FakeBitmap:
+        def to_pil(self):
+            from PIL import Image
+
+            return Image.new("RGB", (10, 20), "white")
+
+    class FakePage:
+        def __init__(self, idx):
+            self.idx = idx
+
+        def render(self, scale):
+            if self.idx == 1:
+                raise pdfium.PdfiumError("Failed to load page.")
+            return FakeBitmap()
+
+    class FakePdf:
+        def __init__(self, path):
+            self.n = 4
+
+        def __len__(self):
+            return self.n
+
+        def __getitem__(self, i):
+            return FakePage(i)
+
+        def close(self):
+            pass
+
+    with patch("pypdfium2.PdfDocument", FakePdf), patch.object(
+        svc, "_load_engine", return_value=engine
+    ):
+        res = svc.ocr_file(r"C:\x\dsm.pdf")
+    assert res.success is True
+    # 3 good pages OCR'd (page 1 skipped)
+    assert res.pages_ocr == 3
+    assert len(engine.calls) == 3
+
+
 def test_render_pdf_pages_serializes_pdfium_native_calls():
     """pdfium native calls must not overlap across threads.
 
@@ -377,6 +469,41 @@ def test_render_djvu_pages_uses_djvu_rs():
         arrs = list(svc._render_djvu_pages(r"C:\x\scan.djvu"))
     assert len(arrs) == 1
     assert arrs[0].shape == (40, 30)
+
+
+def test_render_djvu_pages_skips_unrenderable_pages():
+    """Mirror of the PDF resilience test: a single DJVU page that fails
+    to render must not abort the whole document."""
+    import djvu_rs
+
+    svc = make_service(dpi=72, max_pages=10)
+
+    class FakePixmap:
+        def to_pil(self):
+            from PIL import Image
+
+            return Image.new("RGB", (10, 20), "white")
+
+    class FakePage:
+        def __init__(self, idx):
+            self.idx = idx
+
+        def render(self, dpi):
+            if self.idx == 1:
+                raise RuntimeError("corrupt djvu page")
+            return FakePixmap()
+
+    class FakeDoc:
+        def page_count(self):
+            return 4
+
+        def page(self, i):
+            return FakePage(i)
+
+    with patch.object(djvu_rs.Document, "open", return_value=FakeDoc()):
+        arrs = list(svc._render_djvu_pages(r"C:\x\scan.djvu"))
+    # pages 0, 2, 3 render; page 1 is skipped -> 3 arrays, no exception
+    assert len(arrs) == 3
 
 
 # ---------------------------------------------------------------- real engine
