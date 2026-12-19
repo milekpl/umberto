@@ -5,8 +5,7 @@ the sidecar — modified files were silently skipped (stale chunks kept) and
 plain `index` re-embedded the whole library. The sidecar now stores
 `indexed_file_stats: {path: {"mtime": ..., "size": ...}}`, and
 `get_new_or_changed_files()` returns files that are new OR changed since the
-last index. Legacy sidecars (path list only) are bootstrapped from the
-filesystem on first use, so they do NOT trigger a full re-index.
+last index.
 """
 import json
 import os
@@ -90,21 +89,6 @@ class TestGetNewOrChanged:
         a = _write(tmp_path / "a.txt")
         b = _write(tmp_path / "b.txt")
         assert svc.get_new_or_changed_files([a, b]) == [a, b]
-
-    def test_legacy_sidecar_bootstraps_without_reindex(self, tmp_path):
-        """Old sidecars store only the path list. First use must bootstrap
-        stats from the filesystem and NOT report existing files as changed."""
-        svc = _service(tmp_path)
-        a = _write(tmp_path / "a.txt")
-        meta_path = _sidecar_path(svc)
-        meta_path.parent.mkdir(parents=True, exist_ok=True)
-        meta_path.write_text(json.dumps({"indexed_files": [a]}), encoding="utf-8")
-
-        assert svc.get_new_or_changed_files([a]) == []
-
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        assert "indexed_file_stats" in meta
-        assert meta["indexed_file_stats"][a]["size"] == 5
 
 
 class TestDurableRecordsStats:

@@ -1071,13 +1071,8 @@ class UnifiedIndexService:
 
         When mtime/size differ but a stored hash exists, the current
         content hash decides: identical bytes -> skip and refresh the
-        baseline; differing bytes (or unreadable file, or legacy baseline
+        baseline; differing bytes (or unreadable file, or a baseline
         without a hash) -> re-index (safe default).
-
-        Legacy sidecars (path list only, no stats) are bootstrapped from
-        the filesystem on first use: existing files are treated as
-        unchanged, so the first incremental run after an upgrade does NOT
-        re-index the whole library.
         """
         metadata = self._load_metadata() or {}
         indexed = set(metadata.get("indexed_files", []))
@@ -1109,21 +1104,6 @@ class UnifiedIndexService:
                 stats = bootstrapped
                 self._save_metadata(set(qdrant_paths), file_stats=bootstrapped)
 
-        if indexed and stats is None:
-            # One-time bootstrap for pre-incremental sidecars.
-            bootstrapped = {}
-            for f in indexed:
-                try:
-                    st = os.stat(f)
-                except OSError:
-                    continue
-                bootstrapped[f] = {"mtime": st.st_mtime, "size": st.st_size}
-            logger.info(
-                "Bootstrapping indexed_file_stats for %d existing files "
-                "(legacy sidecar without stats)", len(bootstrapped)
-            )
-            self._save_metadata(set(indexed), file_stats=bootstrapped)
-            stats = bootstrapped
         stats = stats or {}
 
         result = []
