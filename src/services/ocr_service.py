@@ -20,6 +20,8 @@ forces UTF-8 while the engine is constructed.
 from __future__ import annotations
 
 import glob
+import hashlib
+import json
 import logging
 import os
 import sys
@@ -31,6 +33,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, Optional, Tuple
 
 import numpy as np
+
+from src.config import OCR_PARTIAL_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +51,81 @@ OCR_ONLY_EXTS = {".pdf", ".djvu", ".djv"}
 #: rendering crashed pdfium.dll natively (WER c0000409 stack-cookie
 #: fastfail + 0x80000003 breakpoint, 2026-12-18); Python-side work stays parallel.
 _PDFIUM_LOCK = threading.Lock()
+
+
+# ------------------------------------------------------- partial-OCR scratch
+
+def ocr_partial_path(file_path: str) -> Path:
+    """Deterministic per-page OCR scratch path for a source file.
+
+    Shared by the OCR worker (which appends each recognized page here) and the
+    supervisor (which reads it back when the worker crashes or times out), so
+    partial progress on huge/malformed scans survives instead of being lost.
+    Truncated at the start of every ``ocr_file`` run.
+    """
+    digest = hashlib.sha1(os.path.abspath(file_path).encode("utf-8")).hexdigest()[:16]
+    return OCR_PARTIAL_DIR / f"{digest}.jsonl"
+
+
+def read_partial_ocr(partial_path: Path) -> Tuple[str, int]:
+    """Read a partial OCR log; returns ``(joined markdown, page count)``.
+
+    ``("", 0)`` when the partial is missing/empty/unreadable. Pages are joined
+    in write order; malformed lines are skipped.
+    """
+    try:
+        if not partial_path.exists():
+            return "", 0
+        rows = []
+        with open(partial_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        rows.sort(key=lambda r: r.get("page", 0))
+        parts = [(r.get("markdown") or "") for r in rows]
+        parts = [p for p in parts if p.strip()]
+        return "\n\n".join(parts), len(parts)
+    except OSError:
+        return "", 0
+
+
+def _open_partial(partial_path: Path):
+    """Truncate + open the partial log for writing; ``None`` if unavailable."""
+    try:
+        OCR_PARTIAL_DIR.mkdir(parents=True, exist_ok=True)
+        return open(partial_path, "w", encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _append_partial(f, page: int, markdown: str) -> None:
+    """Append one page to the partial log and flush (best effort)."""
+    if f is None:
+        return
+    try:
+        f.write(json.dumps({"page": page, "markdown": markdown}, ensure_ascii=False) + "\n")
+        f.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _close_partial(f, partial_path: Path, unlink: bool) -> None:
+    """Close the partial handle; delete the file when ``unlink`` (run succeeded)."""
+    if f is not None:
+        try:
+            f.close()
+        except OSError:
+            pass
+    if unlink:
+        try:
+            partial_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 @dataclass
@@ -241,6 +320,8 @@ class OcrService:
             logger.warning("OCR engine unavailable: %s", e)
             return OcrResult(error=f"OCR engine unavailable: {e}")
 
+        partial_path = ocr_partial_path(path)
+        partial_f = _open_partial(partial_path)  # truncate stale; None if unwritable
         try:
             render = (
                 self._render_pdf_pages
@@ -254,7 +335,12 @@ class OcrService:
                 md = (res or {}).get("markdown", "")
                 if md.strip():
                     parts.append(md.strip())
+                    # Persist each recognized page so a later crash/timeout on
+                    # this huge scan does not discard the work already done.
+                    _append_partial(partial_f, len(parts) - 1, md.strip())
             text = "\n\n".join(parts)
+            _close_partial(partial_f, partial_path, unlink=True)  # success: consume
+            partial_f = None
             if not text:
                 return OcrResult(error="OCR produced no text", metadata={"format": ext.lstrip(".")})
             return OcrResult(
@@ -270,6 +356,25 @@ class OcrService:
             )
         except Exception as e:  # noqa: BLE001 - render/recognize failure
             logger.warning("OCR failed for %s: %s", path, e)
+            _close_partial(partial_f, partial_path, unlink=False)  # keep for recovery
+            partial_f = None
+            # Crash-resilience: recover the pages recognized before the failure
+            # instead of discarding all of them (huge/malformed scans).
+            partial_text, partial_pages = read_partial_ocr(partial_path)
+            if partial_text.strip():
+                return OcrResult(
+                    text=partial_text,
+                    pages_ocr=partial_pages,
+                    success=True,
+                    metadata={
+                        "ocr": True,
+                        "ocr_partial": True,
+                        "ocr_pages": partial_pages,
+                        "ocr_dpi": self.dpi,
+                        "format": ext.lstrip("."),
+                        "ocr_error": str(e),
+                    },
+                )
             return OcrResult(error=f"OCR failed: {e}")
 
 

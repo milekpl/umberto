@@ -33,7 +33,7 @@ import threading
 import time
 from typing import Any, Callable, Dict, Optional
 
-from .ocr_service import OcrResult, OcrService
+from .ocr_service import OcrResult, OcrService, ocr_partial_path, read_partial_ocr
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +236,25 @@ class IsolatedOcrService:
                         path,
                     )
                     self._kill_worker()
+                    # Crash-resilience: salvage the pages the worker persisted
+                    # before it died instead of discarding all of them.
+                    _ptext, _ppages = read_partial_ocr(ocr_partial_path(path))
+                    if _ptext.strip():
+                        logger.warning(
+                            "Recovering %d partial OCR page(s) after worker crash on %s",
+                            _ppages, path,
+                        )
+                        return OcrResult(
+                            text=_ptext,
+                            pages_ocr=_ppages,
+                            success=True,
+                            metadata={
+                                "ocr": True,
+                                "ocr_partial": True,
+                                "ocr_crash": True,
+                                "ocr_pages": _ppages,
+                            },
+                        )
                     return OcrResult(
                         error="OCR worker crashed (malformed PDF?); file skipped",
                         success=False,
@@ -249,6 +268,25 @@ class IsolatedOcrService:
                         budget_s,
                     )
                     self._kill_worker()
+                    # Crash-resilience: salvage the pages the worker persisted
+                    # before the timeout killed it (huge scans OCR page by page).
+                    _ptext, _ppages = read_partial_ocr(ocr_partial_path(path))
+                    if _ptext.strip():
+                        logger.warning(
+                            "Recovering %d partial OCR page(s) after worker timeout on %s",
+                            _ppages, path,
+                        )
+                        return OcrResult(
+                            text=_ptext,
+                            pages_ocr=_ppages,
+                            success=True,
+                            metadata={
+                                "ocr": True,
+                                "ocr_partial": True,
+                                "ocr_timeout": True,
+                                "ocr_pages": _ppages,
+                            },
+                        )
                     return OcrResult(
                         error=f"OCR worker timed out after {budget_s}s; file skipped",
                         success=False,
