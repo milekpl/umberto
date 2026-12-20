@@ -108,6 +108,25 @@ def _isolate_live_qdrant(request):
                 f.write(f"{request.node.nodeid}\t{name}\tERROR {e}\n")
 
 
+@pytest.fixture(autouse=True)
+def _isolate_runtime_data_dirs(tmp_path: Path, monkeypatch):
+    """Keep test runs from littering the real data/ directories.
+
+    ``record_extraction_error()`` (durable indexing loop) and
+    ``OcrService.ocr_file`` (partial-OCR scratch) write under APP_DATA_DIR.
+    Without this, tests exercising those paths leave artifacts in
+    data/extraction_errors/ (batch-test / chunks-test collections) and stray
+    empty files in data/ocr_partial/. Redirect both at a per-test temp dir
+    (same safety-net pattern as the live-Qdrant fixture above).
+    """
+    from src.services import extraction_errors, ocr_service
+
+    monkeypatch.setattr(
+        extraction_errors, "EXTRACTION_ERRORS_DIR", tmp_path / "extraction_errors"
+    )
+    monkeypatch.setattr(ocr_service, "OCR_PARTIAL_DIR", tmp_path / "ocr_partial")
+
+
 # ---------------------------------------------------------------------------
 # Temp-backed component dirs
 # ---------------------------------------------------------------------------
