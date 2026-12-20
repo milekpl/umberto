@@ -280,6 +280,13 @@ _I18N_PL: dict[str, str] = {
     "Deleted {deleted} redundant copies ({failed} failed).": "Usunięto {deleted} zbędnych kopii ({failed} nie powiodło się).",
     "Nothing deleted ({failed} failed).": "Nic nie usunięto ({failed} nie powiodło się).",
     "Orphaned file records": "Osierocione rekordy plików",
+    "Corrupt / unreadable files": "Uszkodzone / nieczytelne pliki",
+    "Files that could not be extracted or indexed (empty, damaged, or unsupported formats). Re-download them in Zotero, then re-index. Recorded automatically during indexing.": "Pliki, których nie udało się wyodrębnić lub zaindeksować (puste, uszkodzone lub nieobsługiwane formaty). Pobierz je ponownie w Zotero, a następnie zindeksuj ponownie. Lista jest rejestrowana automatycznie podczas indeksowania.",
+    "No corrupt or unreadable files recorded for this collection.": "Brak uszkodzonych lub nieczytelnych plików zarejestrowanych dla tej kolekcji.",
+    "Corrupt files": "Uszkodzone pliki",
+    "Filter by path or error": "Filtruj według ścieżki lub błędu",
+    "Clear corrupt-file log": "Wyczyść dziennik uszkodzonych plików",
+    "Cleared the corrupt-file log.": "Wyczyszczono dziennik uszkodzonych plików.",
     "Documents whose files were deleted from disk (e.g. removed in Zotero) but whose chunks are still indexed. Pruning removes the stale records; content that survives via a live file with the same name is kept.": "Dokumenty, których pliki usunięto z dysku (np. w Zotero), ale których fragmenty nadal są w indeksie. Usuwanie rekordów usuwa nieaktualne wpisy; treść, która przetrwa dzięki żywemu plikowi o tej samej nazwie, zostaje.",
     "Enter your search query...": "Wpisz zapytanie...",
     "Search Mode": "Tryb wyszukiwania",
@@ -1832,6 +1839,46 @@ with tab_dupes:
         with st.spinner(_t("Scanning\u2026")):
             _pr = _run_prune(selected_collection, dry_run=False)
         _show_prune_result(_pr)
+
+    st.divider()
+    from src.services.extraction_errors import load_extraction_errors, clear_extraction_errors
+
+    st.subheader(_t("Corrupt / unreadable files"))
+    st.caption(
+        _t("Files that could not be extracted or indexed (empty, damaged, or unsupported formats). "
+           "Re-download them in Zotero, then re-index. Recorded automatically during indexing.")
+    )
+    _corrupt_files = load_extraction_errors(selected_collection)
+    if not _corrupt_files:
+        st.success(_t("No corrupt or unreadable files recorded for this collection."))
+    else:
+        st.metric(_t("Corrupt files"), len(_corrupt_files))
+        _cf_query = st.text_input(_t("Filter by path or error"), key="dupes_corrupt_filter")
+        _cf_rows = _corrupt_files
+        if _cf_query.strip():
+            _cf_q = _cf_query.strip().lower()
+            _cf_rows = [
+                r for r in _corrupt_files
+                if _cf_q in r.get("file_path", "").lower()
+                or _cf_q in r.get("error_message", "").lower()
+            ]
+        st.dataframe(
+            [
+                {
+                    "File": Path(r.get("file_path", "")).name,
+                    "Path": r.get("file_path", ""),
+                    "Error": r.get("error_message", ""),
+                    "When": (r.get("ts", "") or "")[:19].replace("T", " "),
+                }
+                for r in _cf_rows
+            ],
+            use_container_width=True,
+            height=320,
+        )
+        if st.button(_t("Clear corrupt-file log"), key="dupes_corrupt_clear", type="secondary"):
+            clear_extraction_errors(selected_collection)
+            st.session_state["_dupes_flash"] = ("ok", _t("Cleared the corrupt-file log."))
+            st.rerun()
 
 # ---------------------------------------------------------------------------
 # Settings Tab

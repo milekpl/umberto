@@ -45,6 +45,7 @@ from src.models.checkpoint import (
 from src.models.errors import IndexingError, ErrorPhase, ErrorSeverity
 from src.services.checkpoint_manager import CheckpointManager
 from src.services.error_logger import ErrorLogger
+from src.services.extraction_errors import record_extraction_error
 from src.services.sync_manager import SyncManager
 from src.services.metadata_resolver import resolve_document_metadata
 from src.config import (
@@ -3173,6 +3174,10 @@ class UnifiedIndexService:
                             error_traceback=traceback.format_exc(),
                             attempted_at=datetime.now().isoformat()
                         ))
+                        record_extraction_error(
+                            self.config.collection_name, file_path,
+                            "exception", str(e),
+                        )
                         result = None
 
                 if result is not None:
@@ -3219,6 +3224,10 @@ class UnifiedIndexService:
                             error_traceback="",
                             attempted_at=datetime.now().isoformat()
                         ))
+                        record_extraction_error(
+                            self.config.collection_name, file_path,
+                            "indexing", result.error or "Unknown error",
+                        )
 
                     checkpoint.stats.processed_files += 1
                     checkpoint.stats.last_file_processed = file_path

@@ -136,6 +136,15 @@ LOGS_DIR: Path = APP_DATA_DIR / "logs"
 CHECKPOINTS_DIR: Path = APP_DATA_DIR / "checkpoints"
 INDEX_STATE_DIR: Path = APP_DATA_DIR / ".index_state"
 INDEX_METADATA_DIR: Path = APP_DATA_DIR / "qdrant" / "collections"
+# Complete, uncapped record of files that failed extraction/indexing. The
+# checkpoint's failed_documents list is capped at the most-recent 50 (to keep
+# save_checkpoint O(n)); this per-collection JSONL is the full log the GUI
+# reads for the "corrupt / unreadable files" view (the Zotero re-download list).
+EXTRACTION_ERRORS_DIR: Path = APP_DATA_DIR / "extraction_errors"
+# Transient per-page OCR scratch (crash-resilience for huge scans): the OCR
+# worker appends each page's markdown here; deleted on success, read back by
+# the parent when a worker times out or dies so partial work is not lost.
+OCR_PARTIAL_DIR: Path = APP_DATA_DIR / "ocr_partial"
 
 # Expose settings file path so the GUI can show it to the user.
 SETTINGS_FILE: Path = _SETTINGS_FILE
