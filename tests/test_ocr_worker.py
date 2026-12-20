@@ -178,6 +178,34 @@ def test_await_result_load_error_falls_back_in_process():
     assert svc._worker_broken is True      # don't keep respawning a broken worker
 
 
+def test_await_result_times_out_hung_worker(monkeypatch):
+    # A worker that stays ALIVE but never returns (a huge/pathological PDF
+    # spinning inside pdfium) must not block the indexer forever: the
+    # wall-clock backstop kills it and skips the file, exactly like a crash.
+    # This is the 196 MB DSM case — the pre-fix code polled it indefinitely.
+    monkeypatch.setenv("UMBERTO_OCR_FILE_TIMEOUT", "1")
+    svc = IsolatedOcrService()
+    svc._proc = FakeProc(alive=True)       # alive but unresponsive
+    svc._result_q = EmptyQueue()           # no result ever arrives
+    res = svc._await_result(req_id=1, path="huge.pdf")
+    assert res.success is False
+    assert res.metadata.get("ocr_timeout") is True
+    assert "timed out" in res.error
+    assert svc._proc is None               # worker torn down for respawn
+
+
+def test_await_result_timeout_zero_disables_backstop(monkeypatch):
+    # UMBERTO_OCR_FILE_TIMEOUT=0 -> deadline None -> no backstop; a result
+    # that arrives is still returned (the escape hatch for very large scans).
+    monkeypatch.setenv("UMBERTO_OCR_FILE_TIMEOUT", "0")
+    svc = IsolatedOcrService()
+    svc._proc = FakeProc(alive=True)
+    svc._result_q = ListQueue([(1, "a.pdf", OcrResult(text="ok", success=True))])
+    res = svc._await_result(req_id=1, path="a.pdf")
+    assert res.success and res.text == "ok"
+    assert svc._proc is not None
+
+
 def test_ocr_file_locked_infra_failure_uses_fallback(monkeypatch):
     svc = IsolatedOcrService()
     calls = {}

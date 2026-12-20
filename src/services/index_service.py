@@ -715,9 +715,15 @@ class UnifiedIndexService:
         if ocr is None or not ocr.enabled:
             return None
         from .document_extractor import ExtractedDocument
-        from .ocr_service import OcrService
+        from .ocr_service import OcrService, OCR_ONLY_EXTS
 
         ext = Path(file_path).suffix.lower()
+        # OCR can only render PDF/DJVU. Never attempt it for other formats
+        # (e.g. .html Zotero web captures) even when extraction came back
+        # thin/empty: ocr_file rejects them anyway, and with the isolated
+        # worker that wastes a spawn + engine round-trip for nothing.
+        if ext not in OCR_ONLY_EXTS:
+            return None
         thin = force and len((extracted.text or "").strip()) < 50
         if not (OcrService.is_ocr_candidate(extracted.error, ext) or thin):
             return None

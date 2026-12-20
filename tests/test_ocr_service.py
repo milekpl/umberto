@@ -632,3 +632,43 @@ class TestConcurrentEngineLoad:
         sys.modules.pop("pleias_ocr", None)
         while bundle.replace("\\", "/") in [p.replace("\\", "/") for p in sys.path]:
             sys.path.remove(next(p for p in sys.path if p.replace("\\", "/") == bundle.replace("\\", "/")))
+
+
+def test_ocr_fallback_gates_non_ocr_formats():
+    """Regression (2026-12-20): .html Zotero web-captures were sent to OCR
+    whenever extraction came back empty ("no content extracted" is a trigger
+    substring that ignores the extension), and ocr_file rejected them —
+    wasting an isolated-worker spawn + engine round-trip per file (~110 such
+    files in one re-index pass). The fallback must gate on OCR_ONLY_EXTS
+    before ever calling OCR."""
+    from src.services.index_service import UnifiedIndexService
+    from src.services.ocr_service import OcrResult
+
+    calls = []
+
+    class SpyOcr:
+        enabled = True
+
+        def ocr_file(self, path):
+            calls.append(path)
+            return OcrResult(text="x" * 300, success=True)
+
+    class EmptyExtracted:
+        text = ""
+        error = "no content extracted"  # trigger substring -> candidate pre-fix
+
+    svc = UnifiedIndexService.__new__(UnifiedIndexService)  # skip heavy __init__
+    svc.ocr = SpyOcr()
+
+    # .html with a triggering error + force (the thin path): the ext gate must
+    # stop OCR from ever being attempted.
+    res = UnifiedIndexService._ocr_fallback(
+        svc, EmptyExtracted(), r"C:\z\S0167876011.html", force=True
+    )
+    assert res is None
+    assert calls == [], f"OCR must not be attempted for .html, got {calls}"
+
+    # sanity: a .pdf with the same trigger error IS attempted (gate is ext-only)
+    res2 = UnifiedIndexService._ocr_fallback(svc, EmptyExtracted(), r"C:\z\scan.pdf")
+    assert calls == [r"C:\z\scan.pdf"]
+    assert res2 is not None and res2.success

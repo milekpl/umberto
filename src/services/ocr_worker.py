@@ -30,6 +30,7 @@ import multiprocessing
 import os
 import queue
 import threading
+import time
 from typing import Any, Callable, Dict, Optional
 
 from .ocr_service import OcrResult, OcrService
@@ -41,6 +42,19 @@ _LOAD_ERROR_ID = -1
 
 #: Shutdown sentinel pushed onto the request queue.
 _SHUTDOWN = None
+
+
+def _file_timeout_seconds() -> int:
+    """Per-file OCR wall-clock backstop (seconds); 0 disables it.
+
+    Guards against a worker that *hangs* — stays alive but never returns a
+    result (a pathological or huge PDF spinning inside pdfium) — which would
+    block the indexer forever. Configurable via ``UMBERTO_OCR_FILE_TIMEOUT``.
+    """
+    try:
+        return max(0, int(os.environ.get("UMBERTO_OCR_FILE_TIMEOUT", "600")))
+    except ValueError:
+        return 600
 
 
 def _worker_main(request_q, result_q, ocr_kwargs: Dict[str, Any]) -> None:
@@ -197,12 +211,20 @@ class IsolatedOcrService:
         return self._await_result(req_id, path)
 
     def _await_result(self, req_id: int, path: str) -> OcrResult:
-        """Wait for the worker's result, detecting a native crash.
+        """Wait for the worker's result, detecting a native crash or a hang.
 
         Polls the result queue with a short timeout; if the worker process is
         gone before a result arrives, it crashed natively on this file — mark
         the file failed and tear the worker down so the next call respawns it.
+
+        A wall-clock backstop (``UMBERTO_OCR_FILE_TIMEOUT``, default 600 s)
+        also covers the *hang* case: a worker that stays alive but never
+        returns (pathological/huge PDF spinning in pdfium) would otherwise
+        block the indexer forever. After the deadline the worker is killed and
+        the file skipped, exactly like a crash. Set to 0 to disable.
         """
+        budget_s = _file_timeout_seconds()
+        deadline = time.monotonic() + budget_s if budget_s > 0 else None
         while True:
             try:
                 item = self._result_q.get(timeout=0.5)
@@ -218,6 +240,19 @@ class IsolatedOcrService:
                         error="OCR worker crashed (malformed PDF?); file skipped",
                         success=False,
                         metadata={"ocr_crash": True},
+                    )
+                if deadline is not None and time.monotonic() > deadline:
+                    logger.warning(
+                        "OCR worker timed out on %s (>%ss, huge/malformed "
+                        "PDF?); skipping file and respawning worker",
+                        path,
+                        budget_s,
+                    )
+                    self._kill_worker()
+                    return OcrResult(
+                        error=f"OCR worker timed out after {budget_s}s; file skipped",
+                        success=False,
+                        metadata={"ocr_timeout": True},
                     )
                 continue  # worker still alive (OCR can take minutes)
             got_id, _got_path, res = item
