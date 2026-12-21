@@ -1047,7 +1047,7 @@ if st.session_state.get("_input_dir_collection") != selected_collection:
 input_dir = st.sidebar.text_input(
     _t("Input Directory"),
     key="input_dir",
-    placeholder="C:\\Users\\Admin\\Zotero\\storage"
+    placeholder="C:\\Users\\You\\Zotero\\storage"
 )
 
 col1, col2 = st.sidebar.columns(2)

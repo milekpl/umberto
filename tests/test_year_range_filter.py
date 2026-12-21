@@ -1,4 +1,4 @@
-"""WP10 — year-range filter support (plan: PLAN-efficiency.md).
+"""WP10 — year-range filter support.
 
 Three layers:
 1. build_qdrant_filter: {"publication_year": {"min": y1, "max": y2}} ->

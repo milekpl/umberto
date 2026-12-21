@@ -1,4 +1,4 @@
-"""Efficiency benchmark harness for Umberto (see PLAN-efficiency.md, WP-B).
+"""Efficiency benchmark harness for Umberto.
 
 Builds a synthetic corpus, indexes it with the real durable pipeline (GPU
 embeddings when available), then measures:
