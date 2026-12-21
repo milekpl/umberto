@@ -678,6 +678,13 @@ def cmd_mcp(args) -> int:
     return 0
 
 
+def cmd_version(args=None) -> int:
+    """Print the Umberto version (single source: src/_version.py)."""
+    from src._version import __version__
+    print(f"Umberto {__version__}")
+    return 0
+
+
 def create_parser() -> argparse.ArgumentParser:
     """Create the argument parser with subcommands."""
     parser = argparse.ArgumentParser(
@@ -891,6 +898,11 @@ def create_parser() -> argparse.ArgumentParser:
         '--port', type=int, default=8765,
         help='Bind port for --http (default: 8765)'
     )
+
+    version_parser = subparsers.add_parser(
+        'version', help='Print the Umberto version and exit'
+    )
+    version_parser.set_defaults(func=cmd_version)
 
     return parser
 

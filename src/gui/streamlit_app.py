@@ -1001,6 +1001,8 @@ def _worker_status_panel(collection: str) -> None:
 
 st.sidebar.image(ICON_PATH, width=48)
 st.sidebar.title("Umberto")
+from src._version import __version__ as _UMBERTO_VERSION
+st.sidebar.caption(f"v{_UMBERTO_VERSION}")
 st.sidebar.selectbox(
     _t("Language"),
     options=list(_LANG_OPTIONS.keys()),
