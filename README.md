@@ -516,6 +516,12 @@ On Windows, large OCR/indexing runs can instead hit commit exhaustion
 (`WinError 1455`, "The paging file is too small") even with free RAM: free
 up C: space or raise the pagefile so the commit limit can grow.
 
+## FAQ
+
+### Why Umberto?
+
+Because [Eco](https://en.wikipedia.org/wiki/Umberto_Eco).
+
 ## Project Structure
 
 ```
