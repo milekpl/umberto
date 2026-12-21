@@ -1,5 +1,6 @@
 """Tests for DjvuExtractor (djvu-rs backend, cross-platform)."""
 
+import os
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -8,10 +9,9 @@ import pytest
 
 from src.services.document_extractor import DjvuExtractor
 
-REAL_DJVU = Path(
-    r"C:\Users\ADMIN\Zotero\storage\ZHHW5A9W"
-    r"\Russell, Norvig - 1995 - Artificial Intelligence. A Modern Approach.djvu"
-)
+# Machine-local real-DJVU fixture (not committed). Set UMBERTO_TEST_DJVU to a
+# real .djvu path to enable the end-to-end test; skipped when unset/absent.
+REAL_DJVU = Path(os.environ.get("UMBERTO_TEST_DJVU") or "<not-set>")
 
 
 class _FakePage:

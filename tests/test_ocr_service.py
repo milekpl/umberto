@@ -5,6 +5,7 @@ The engine itself (28M-param ONNX model) is NOT loaded in unit tests —
 model bundle is present in the HF cache.
 """
 
+import os
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -22,10 +23,10 @@ HF_BUNDLE_GLOB = str(
     Path.home()
     / ".cache/huggingface/hub/models--PleIAs--Pleias-OCR/snapshots/*/pleias_ocr"
 )
-REAL_DJVU = (
-    r"C:\Users\ADMIN\Zotero\storage\8HXHDNT3"
-    r"\Grobler - 2006 - Metodologia nauk.djvu"
-)
+# Machine-local scanned-DJVU fixture for the OCR title-page test (not committed).
+# Set UMBERTO_TEST_DJVU_OCR to a real .djvu whose title page names the author and
+# publisher; the real-engine test is skipped when unset/absent.
+REAL_DJVU = os.environ.get("UMBERTO_TEST_DJVU_OCR") or "<not-set>"
 
 
 class FakeEngine:

@@ -205,3 +205,10 @@ start_mcp.sh
 
 # Session scratch (probe/benchmark/debug scripts and outputs)
 tmp_*
+
+# Local-only agent/dev settings (not part of the app)
+.claude/settings.local.json
+
+# Optional machine-local regression fixture (a JSTOR scan — not redistributable);
+# the fixture-backed tests skip when it is absent (see tests/test_pdf_scan_quality.py).
+tests/fixtures/chemero_2000_jstor_scan.pdf
