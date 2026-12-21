@@ -1068,19 +1068,19 @@ with st.sidebar:
             _c1, _c2 = st.columns(2)
             with _c1:
                 if _svc_running:
-                    if st.button(_t("Stop service"), key="stop_service", use_container_width=True):
+                    if st.button(_t("Stop service"), key="stop_service", width="stretch"):
                         ok, err = worker_client.stop_service()
                         if not ok:
                             st.session_state["_svc_last_err"] = err
                         st.rerun()
                 else:
-                    if st.button(_t("Start service"), key="start_service", use_container_width=True):
+                    if st.button(_t("Start service"), key="start_service", width="stretch"):
                         ok, err = worker_client.start_service()
                         if not ok:
                             st.session_state["_svc_last_err"] = err
                         st.rerun()
             with _c2:
-                if st.button(_t("Remove"), key="remove_service", use_container_width=True):
+                if st.button(_t("Remove"), key="remove_service", width="stretch"):
                     ok, err = worker_client.remove_service()
                     if not ok:
                         st.session_state["_svc_last_err"] = err
@@ -1100,7 +1100,7 @@ with st.sidebar:
     else:
         with st.expander(_t("Install service\u2026")):
             st.caption(_t("Installs the indexing worker as a Windows service so it stays running in the background, even after reboot. Requires Administrator privileges."))
-            if st.button(_t("Install & Start"), key="install_service", use_container_width=True):
+            if st.button(_t("Install & Start"), key="install_service", width="stretch"):
                 ok, err = worker_client.install_service()
                 if ok:
                     st.rerun()
@@ -1872,7 +1872,7 @@ with tab_dupes:
                 }
                 for r in _cf_rows
             ],
-            use_container_width=True,
+            width="stretch",
             height=320,
         )
         if st.button(_t("Clear corrupt-file log"), key="dupes_corrupt_clear", type="secondary"):
