@@ -10,3 +10,4 @@ pytest-xvfb>=1.0.0  # Virtual framebuffer for headless testing
 black>=23.0.0
 ruff>=0.1.0
 mypy>=1.4.0
+Pillow>=10.0.0  # scanned-PDF fixture generation (scripts/make_scan_fixture.py)

@@ -209,6 +209,8 @@ tmp_*
 # Local-only agent/dev settings (not part of the app)
 .claude/settings.local.json
 
-# Optional machine-local regression fixture (a JSTOR scan — not redistributable);
-# the fixture-backed tests skip when it is absent (see tests/test_pdf_scan_quality.py).
+# Legacy machine-local JSTOR scan (Chemero 2000) — not redistributable and no
+# longer used by the tests (replaced by the committed synthetic fixture
+# synthetic_jstor_scan.pdf, regenerated via scripts/make_scan_fixture.py).
+# Kept ignored so a lingering local copy is never accidentally committed.
 tests/fixtures/chemero_2000_jstor_scan.pdf
