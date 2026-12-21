@@ -48,7 +48,9 @@ services:
       QDRANT__SERVICE__API_GRPC_PORT: "6334"
       QDRANT__SERVICE__API_KEY: ${QDRANT_API_KEY:-}
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:6333/healthz || exit 1"]
+      # qdrant/qdrant image (Debian 13) has no curl/wget — a wget/curl healthcheck
+      # can never pass and would wedge depends_on: service_healthy. bash IS present.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/6333"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -132,7 +134,8 @@ services:
     environment:
       QDRANT__SERVICE__HTTP_PORT: "6333"
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:6333/healthz || exit 1"]
+      # See qdrant service: image has bash but no curl/wget.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/localhost/6333"]
       interval: 5s
       timeout: 3s
       retries: 10
