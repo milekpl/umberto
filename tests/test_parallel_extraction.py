@@ -55,7 +55,7 @@ def test_batched_path_extracts_files_in_parallel(tmp_path):
 
 
 def test_batched_path_wall_time_is_sublinear_in_file_count(tmp_path):
-    sleep = 0.05
+    sleep = 0.20
     n_files = 8
     extractor, _ = _concurrency_extractor(sleep=sleep)
     service = _fake_batch_service(tmp_path, extractor)
@@ -67,5 +67,9 @@ def test_batched_path_wall_time_is_sublinear_in_file_count(tmp_path):
     service._index_documents_batched([str(f) for f in files])
     elapsed = time.time() - start
 
-    # Serial: >= n_files * sleep (0.40s). Parallel: well under that.
+    # Serial would be >= n_files * sleep (1.60s). The parallel path pays a
+    # fixed thread-pool startup cost (ThreadPoolExecutor spawns workers
+    # serially, ~25-40ms each on Windows), so the per-file sleep is
+    # deliberately large enough that real parallel speedup dominates that
+    # overhead - the assertion then measures sublinearity, not scheduler jitter.
     assert elapsed < n_files * sleep * 0.75
