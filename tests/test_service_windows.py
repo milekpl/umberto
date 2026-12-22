@@ -12,6 +12,13 @@ from pathlib import Path
 
 import pytest
 
+# This module exercises scripts/service_windows.py — a Windows-only SCM service
+# script whose user_data_dir() depends on Windows path semantics (LOCALAPPDATA,
+# backslash paths). Those code paths do not run off-Windows, so skip the file.
+pytestmark = pytest.mark.skipif(
+    sys.platform != "win32", reason="Windows service script + Windows path semantics"
+)
+
 # scripts/ is not a package; load the module directly by path.
 _SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "service_windows.py"
 

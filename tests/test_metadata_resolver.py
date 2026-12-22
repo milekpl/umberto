@@ -14,6 +14,7 @@ that are absent/None. Malformed/missing sidecars are ignored.
 """
 
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +28,10 @@ from src.services.metadata_resolver import (
 
 
 class TestRenderSidecarPath:
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="Windows path normalization (os.path.normpath + backslash paths)",
+    )
     def test_placeholders(self):
         fp = r"C:\lib\papers\smith 2020.pdf"
         assert render_sidecar_path("{path}.json", fp) == fp + ".json"

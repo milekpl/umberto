@@ -16,6 +16,8 @@ input_dir matches the current --input-dir (after normalization).
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src.models.checkpoint import IndexingCheckpoint, IndexingStats, resolve_resume  # noqa: E402
@@ -64,6 +66,10 @@ class TestResolveResume:
         # Different roots must NOT match even if tails look similar.
         assert not ok
 
+    @pytest.mark.skipif(
+        sys.platform != "win32",
+        reason="Windows extended-length path prefix normalization",
+    )
     def test_same_path_different_spelling_matches(self):
         ok, files = resolve_resume(
             _cp(input_dir=r"C:\docs\papers", files=["a.txt", "b.txt"], index=1),
